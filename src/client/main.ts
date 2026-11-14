@@ -4,7 +4,7 @@ import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEA
 import { World, key } from "../sim/world";
 
 const CHUNK = 16;
-const VIEW = 170; // detailed terrain radius, metres
+const VIEW = Number(new URLSearchParams(location.hash.slice(1)).get("view")) || 170; // detailed terrain radius, metres
 const FAR = 1700; // coarse terrain radius
 const LUNAR_DAY = 3600; // seconds of game time
 const GAME_DAY = 1200; // 24 game hours

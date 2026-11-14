@@ -376,7 +376,9 @@ function edit(col: number, layer: number, block: number) {
 function collect() {
   if (!target || target.layer <= 0) return;
   const b = world.get(target.col, target.layer);
+  if (b === AIR) return;
   edit(target.col, target.layer, AIR);
+  target = null;
   inventory.set(b, (inventory.get(b) ?? 0) + 1);
 }
 

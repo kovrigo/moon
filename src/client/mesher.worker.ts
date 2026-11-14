@@ -1,6 +1,6 @@
 // Builds chunk meshes off the main thread. Holds its own copy of the edits.
 import { BOTTOM, FACE_CENTRES, LAYERS, N, R0, SEA, type V3, canonical, center, colId, corners, cross, dot, lattice, neighbors, norm } from "../sim/grid";
-import { AIR, BLOCK_COLORS, DARK_REGOLITH, LIGHT_REGOLITH, column, columnAt, height } from "../sim/terrain";
+import { AIR, BLOCK_COLORS, DARK_REGOLITH, LIGHT_REGOLITH, column, columnAt, height, setPeakVariant } from "../sim/terrain";
 import { World } from "../sim/world";
 
 export const CHUNK = 16;
@@ -143,7 +143,8 @@ function tri(b: Buf, p0: V3, p1: V3, p2: V3, rgb: V3) {
 
 self.onmessage = (e: MessageEvent) => {
   const m = e.data;
-  if (m.t === "edits") {
+  if (m.t === "peak") setPeakVariant(m.v);
+  else if (m.t === "edits") {
     for (const [k, block] of m.list as [number, number][]) world.set(Math.floor(k / LAYERS), k % LAYERS, block);
   } else if (m.t === "chunk") {
     const out = meshChunk(m.f, m.ci, m.cj, m.origin);

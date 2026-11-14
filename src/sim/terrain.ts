@@ -15,7 +15,14 @@ export function fromSouthPole(az: number, dist: number): V3 {
 }
 
 export const CRATER_RADIUS = 75;
-export const PEAK = fromSouthPole(0, 85);
+// Test variants of the peak of eternal light, to compare proportions.
+export const PEAK_VARIANTS = [
+  { name: "Steep peak: 62 m high, slopes up to 65°", height: 62, width: 24, dist: 85 },
+  { name: "Lunar slopes: 45 m high, slopes up to 35°", height: 45, width: 55, dist: 105 },
+  { name: "Broad massif: 35 m high, slopes up to 20°", height: 35, width: 80, dist: 125 },
+];
+export let peakVariant = 0;
+export let PEAK = fromSouthPole(0, PEAK_VARIANTS[0].dist);
 export const SHIP = fromSouthPole(0.35, 28);
 export const DARK_PATCH = fromSouthPole(2.1, 170);
 
@@ -73,11 +80,12 @@ function rawHeight(p: V3): number {
   // The start crater: floor in permanent shadow, a peak on its rim in constant sunlight.
   const x = dPole / CRATER_RADIUS;
   h += x < 1 ? -30 + 36 * smooth(0.55, 1, x) : 6 * Math.exp(-(((x - 1) / 0.4) ** 2));
-  h += 62 * Math.exp(-((arc(p, PEAK) / 24) ** 2));
+  const pv = PEAK_VARIANTS[peakVariant];
+  h += pv.height * Math.exp(-((arc(p, PEAK) / pv.width) ** 2));
   return h;
 }
 
-const SHIP_FLOOR = Math.floor(rawHeight(SHIP));
+let SHIP_FLOOR = Math.floor(rawHeight(SHIP));
 // Surface height above sea level, in metres, for a unit direction.
 export function height(p: V3): number {
   const h = rawHeight(p);
@@ -128,3 +136,10 @@ export function terrainBlock(c: Column, l: number): number {
 }
 
 export const radiusOf = (layer: number) => BOTTOM + layer;
+
+export function setPeakVariant(v: number) {
+  peakVariant = v;
+  PEAK = fromSouthPole(0, PEAK_VARIANTS[v].dist);
+  cache.clear();
+  SHIP_FLOOR = Math.floor(rawHeight(SHIP));
+}

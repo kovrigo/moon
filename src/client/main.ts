@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { BOTTOM, FACE_CENTRES, N, R0, type V3, center, colId, corners, cross, decode, dot, isWall, lattice, locate, neighbors, norm } from "../sim/grid";
-import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_PATCH, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEAK, ROCK, SHIP, column, fromSouthPole } from "../sim/terrain";
+import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_PATCH, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEAK, PEAK_VARIANTS, ROCK, SHIP, column, fromSouthPole, setPeakVariant } from "../sim/terrain";
 import { World, key } from "../sim/world";
 
 const CHUNK = 16;
@@ -11,13 +11,19 @@ const GAME_DAY = 1200; // 24 game hours
 const GRAVITY = 1.62;
 const WALK = 1; // cells per second, as in the design
 const RUN = 14 / 3.6; // test tool: 14 km/h
-const JUMP = 2.2;
+const JUMP = 2.05; // a tap clears one block
+const JUMP_BOOST = 2.3; // holding Space pushes on for 0.4 s: two blocks
+const JUMP_HOLD = 0.4;
 const RADIUS = 0.3, HEIGHT = 1.8, EYE = 1.62;
 const REACH = 5;
 const COLLECT_TIME = 2;
 const EARTH: V3 = norm([1, 0, -0.03]);
 const SLOTS = [LIGHT_REGOLITH, DARK_REGOLITH, ROCK, ICE, 0, 0, 0, 0, 0];
-const SAVE_KEY = "moon-step1-v1";
+// Test tool: P switches between peak variants (the page reloads with ?peak=N).
+const PEAK_V = Math.min(PEAK_VARIANTS.length - 1, Math.max(0, Number(new URLSearchParams(location.search).get("peak")) || 0));
+setPeakVariant(PEAK_V);
+const SAVE_KEY = `moon-step1-v1-peak${PEAK_V}`;
+const FLASH = [{ name: "off", angle: 0.42, power: 0 }, { name: "narrow", angle: 0.42, power: 10 }, { name: "wide", angle: 0.65, power: 16 }, { name: "widest", angle: 0.95, power: 24 }];
 
 const add = (a: V3, b: V3, s = 1): V3 => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s];
 const scale = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
@@ -71,8 +77,23 @@ const sky = new THREE.Group();
   g.setAttribute("position", new THREE.BufferAttribute(pts, 3));
   sky.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0x9a9a9a, size: 1.4, sizeAttenuation: false })));
 }
-const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), new THREE.MeshBasicMaterial({ color: 0xfffbe8 }));
-sunDisc.scale.setScalar(10000 * Math.tan((0.267 * Math.PI) / 180));
+// The sun is a sprite: it always faces the camera, so it stays round at the edge of the view.
+const sunDisc = (() => {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d")!;
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, "rgba(255,253,240,1)");
+  grad.addColorStop(0.24, "rgba(255,251,232,1)");
+  grad.addColorStop(0.27, "rgba(255,240,200,0.35)");
+  grad.addColorStop(1, "rgba(255,230,180,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthWrite: false }));
+  // The disc fills 0.255 of the sprite's half-width; the real sun is 0.53° across.
+  sprite.scale.setScalar((2 * 10000 * Math.tan((0.267 * Math.PI) / 180)) / 0.255);
+  return sprite;
+})();
 const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), new THREE.MeshLambertMaterial({ color: 0x4f7fd0, emissive: 0x060a14 }));
 earth.scale.setScalar(10000 * Math.tan((0.95 * Math.PI) / 180));
 earth.position.copy(vec(scale(EARTH, 10000)));
@@ -103,6 +124,7 @@ const WORKERS = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1
 for (let w = 0; w < WORKERS; w++) {
   const worker = new Worker("dist/mesher.worker.js", { type: "module" });
   worker.onmessage = (e) => onMeshed(w, e.data);
+  worker.postMessage({ t: "peak", v: PEAK_V });
   workers.push(worker);
   busy.push(0);
 }
@@ -251,6 +273,68 @@ const shipBase = BOTTOM + column(shipCol).s;
   scene.add(g);
 }
 
+// ---------- the astronaut ----------
+// A stylized 1.8 m spacesuit, seen in the third-person view (V) to judge sizes.
+const suit = new THREE.Group();
+const limbs: Record<"armL" | "armR" | "legL" | "legR", THREE.Group> = {} as never;
+{
+  const white = new THREE.MeshLambertMaterial({ color: 0xe9e9e4 });
+  const grey = new THREE.MeshLambertMaterial({ color: 0x8a8d92 });
+  const gold = new THREE.MeshStandardMaterial({ color: 0xd8a032, metalness: 0.9, roughness: 0.25 });
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.3, 6, 16), white);
+  torso.scale.set(1.15, 1, 0.8);
+  torso.position.y = 1.2;
+  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.17, 24, 16), white);
+  helmet.position.y = 1.62;
+  const visor = new THREE.Mesh(new THREE.SphereGeometry(0.15, 24, 12, -Math.PI * 0.35, Math.PI * 0.7, Math.PI * 0.3, Math.PI * 0.35), gold);
+  visor.position.set(0, 1.62, 0.035);
+  const pack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.55, 0.2), grey);
+  pack.position.set(0, 1.25, -0.27);
+  suit.add(torso, helmet, visor, pack);
+  const limb = (name: keyof typeof limbs, x: number, y: number, r: number, l: number, end: THREE.Mesh) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, y, 0);
+    const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, l, 4, 12), white);
+    m.position.y = -(l / 2 + r * 0.6);
+    end.position.y = -(l + r);
+    pivot.add(m, end);
+    suit.add(pivot);
+    limbs[name] = pivot;
+  };
+  const glove = () => new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 8), grey);
+  const boot = () => { const b = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.1, 0.28), grey); b.geometry.translate(0, 0.02, 0.05); return b; };
+  limb("armL", 0.3, 1.4, 0.075, 0.45, glove());
+  limb("armR", -0.3, 1.4, 0.075, 0.45, glove());
+  limb("legL", 0.12, 0.92, 0.1, 0.7, boot());
+  limb("legR", -0.12, 0.92, 0.1, 0.7, boot());
+  suit.traverse((o) => { o.castShadow = o.receiveShadow = true; });
+  suit.visible = false;
+  scene.add(suit);
+}
+let thirdPerson = false, stride = 0;
+function poseSuit(dt: number, up: V3) {
+  const vh = tangent(player.vel, up);
+  const speedH = len(vh);
+  let swing = 0, arm = 0;
+  if (player.grounded) {
+    stride += (speedH / 0.9) * dt * Math.PI;
+    const amp = Math.min(0.75, speedH * 0.45);
+    swing = Math.sin(stride) * amp;
+    arm = swing * 0.8;
+  }
+  const tuck = player.grounded ? 0 : 0.35;
+  limbs.legL.rotation.x = swing - tuck;
+  limbs.legR.rotation.x = -swing - tuck * 0.5;
+  limbs.armL.rotation.x = -arm - tuck * 0.6;
+  limbs.armR.rotation.x = arm - tuck * 0.6;
+  limbs.armL.rotation.z = 0.12 + tuck * 0.5;
+  limbs.armR.rotation.z = -0.12 - tuck * 0.5;
+  const f = player.fwd, r = cross(f, up);
+  suit.matrixAutoUpdate = false;
+  suit.matrix.makeBasis(vec(scale(r, -1)), vec(up), vec(f)).setPosition(vec(player.pos));
+  suit.matrixWorldNeedsUpdate = true;
+}
+
 // ---------- player ----------
 // Test tool: T jumps between these places in turn.
 const PLACES: { name: string; at: V3; look: V3 }[] = [
@@ -273,13 +357,15 @@ function spawn(i = 0) {
   toastTime = 3;
 }
 spawn();
+toast = PEAK_VARIANTS[PEAK_V].name;
+toastTime = 4;
 
 const inventory = new Map<number, number>();
 let selected = 0;
 let time = 0; // game seconds
 let speed = 1;
 let radiation = 0;
-let flashOn = true;
+let flashMode = 1;
 
 // ---------- save ----------
 let dirty = false;
@@ -308,7 +394,8 @@ if (testView) {
   player.fwd = norm(rotate(player.fwd, dir, (-Number(view.get("yaw") ?? 0) * Math.PI) / 180));
   player.pitch = (Number(view.get("pitch") ?? 0) * Math.PI) / 180;
   time = Number(view.get("t") ?? 0);
-  flashOn = view.get("flash") !== "0";
+  if (view.get("flash") === "0") flashMode = 0;
+  if (view.get("tp") === "1") thirdPerson = true;
   setTimeout(() => (help.style.display = "none"));
 }
 function save() {
@@ -355,7 +442,13 @@ addEventListener("mouseup", (e) => { if (e.button === 0) holding = false; });
 addEventListener("keydown", (e) => {
   keys.add(e.code);
   if (e.code.startsWith("Digit") && e.code !== "Digit0") selected = Number(e.code.slice(5)) - 1;
-  if (e.code === "KeyF") flashOn = !flashOn;
+  if (e.code === "KeyF") {
+    flashMode = (flashMode + 1) % FLASH.length;
+    toast = `Flashlight: ${FLASH[flashMode].name}`;
+    toastTime = 2;
+  }
+  if (e.code === "KeyV" && !e.repeat) thirdPerson = !thirdPerson;
+  if (e.code === "KeyP" && !e.repeat) location.search = `?peak=${(PEAK_V + 1) % PEAK_VARIANTS.length}`;
   if (e.code === "KeyQ") {
     const want = e.shiftKey ? RUN : WALK;
     cruise = cruise === want ? 0 : want;
@@ -426,6 +519,7 @@ function place() {
 }
 
 // ---------- physics ----------
+let jumpHeld = 0;
 function step(dt: number) {
   const up = norm(player.pos);
   player.fwd = norm(tangent(player.fwd, up));
@@ -442,10 +536,14 @@ function step(dt: number) {
   let vh = tangent(player.vel, up);
   if (player.grounded) {
     vh = wish;
-    if (keys.has("Space")) { vr = JUMP; player.grounded = false; }
+    if (keys.has("Space")) { vr = JUMP; player.grounded = false; jumpHeld = 0; }
   } else {
     vh = add(vh, add(wish, vh, -1), Math.min(1, 2 * dt));
   }
+  if (!player.grounded && keys.has("Space") && jumpHeld < JUMP_HOLD && vr > 0) {
+    vr += JUMP_BOOST * dt;
+    jumpHeld += dt;
+  } else jumpHeld = JUMP_HOLD;
   vr -= GRAVITY * dt;
   player.vel = add(vh, up, vr);
   let p = add(player.pos, player.vel, dt);
@@ -560,7 +658,7 @@ function drawOutline() {
 let last = performance.now();
 let chunkTimer = 0, sunTimer = 0, lit = false, faintTimer = 0;
 function frame(now: number) {
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
   last = now;
   const gdt = dt * speed;
   toastTime -= dt;
@@ -576,9 +674,22 @@ function frame(now: number) {
   const up = norm(player.pos);
   const eye = add(player.pos, up, EYE);
   const look = norm(add(scale(player.fwd, Math.cos(player.pitch)), up, Math.sin(player.pitch)));
-  camera.position.copy(vec(eye));
+  suit.visible = thirdPerson;
+  poseSuit(dt, up);
+  let cam = eye;
+  if (thirdPerson) {
+    // Back off along the view line, stopping short of terrain.
+    let d = 0.3, col = player.col;
+    for (; d < 4; d += 0.1) {
+      const p = add(eye, look, -d);
+      col = locate(norm(p), col);
+      if (world.solid(col, Math.floor(len(p) - BOTTOM))) break;
+    }
+    cam = add(eye, look, -(d - 0.3));
+  }
+  camera.position.copy(vec(cam));
   camera.up.copy(vec(up));
-  camera.lookAt(vec(add(eye, look)));
+  camera.lookAt(vec(add(cam, look)));
 
   const theta = Math.PI + (2 * Math.PI * time) / LUNAR_DAY;
   const S: V3 = [Math.cos(theta), Math.sin(theta), 0];
@@ -587,7 +698,8 @@ function frame(now: number) {
   sky.position.copy(camera.position);
   farUniforms.uCenter.value.copy(vec(player.pos));
   sunDisc.position.copy(vec(scale(S, 10000)));
-  flashlight.intensity = flashOn ? 10 : 0;
+  flashlight.intensity = FLASH[flashMode].power;
+  flashlight.angle = FLASH[flashMode].angle;
   flashlight.position.copy(vec(add(eye, cross(look, up), 0.25)));
   flashlight.target.position.copy(vec(add(eye, look, 10)));
 
@@ -628,5 +740,6 @@ requestAnimationFrame(frame);
   player, world, chunks, inventory, keys, step, collect, place, get cruise() { return cruise; }, get autoCollect() { return autoCollect; },
   get target() { return target; }, get placeAt() { return placeAt; }, get pending() { return queue.length + busy.reduce((a, b) => a + b, 0); },
   get radiation() { return radiation; }, get lit() { return lit; },
+  get thirdPerson() { return thirdPerson; }, set thirdPerson(v: boolean) { thirdPerson = v; },
   get time() { return time; }, set time(t: number) { time = t; }, select(s: number) { selected = s; },
 };

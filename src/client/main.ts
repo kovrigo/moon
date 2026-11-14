@@ -30,7 +30,7 @@ const rotate = (v: V3, axis: V3, ang: number): V3 => {
 const vec = (v: V3) => new THREE.Vector3(v[0], v[1], v[2]);
 
 // ---------- renderer and scene ----------
-const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true, preserveDrawingBuffer: true }) // kept for bug report screenshots;
 renderer.setPixelRatio(Math.min(2, devicePixelRatio));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
@@ -51,6 +51,7 @@ const sun = new THREE.DirectionalLight(0xfff6e8, 3.2);
 sun.castShadow = true;
 sun.shadow.mapSize.set(4096, 4096);
 Object.assign(sun.shadow.camera, { left: -230, right: 230, top: 230, bottom: -230, near: 50, far: 3200 });
+sun.shadow.camera.updateProjectionMatrix();
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.08;
 scene.add(sun, sun.target);

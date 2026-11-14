@@ -260,6 +260,21 @@ try {
   }
 } catch { /* no save, or storage blocked */ }
 broadcastEdits([...world.edits]);
+
+// Viewpoint for automated screenshots: #az=0&d=85&yaw=0&pitch=-10&t=900 (azimuth and yaw in degrees).
+const view = new URLSearchParams(location.hash.slice(1));
+const testView = view.has("d");
+if (testView) {
+  const dir = fromSouthPole((Number(view.get("az") ?? 0) * Math.PI) / 180, Number(view.get("d")));
+  player.col = locate(dir);
+  player.pos = scale(dir, BOTTOM + column(player.col).s + 0.01);
+  player.fwd = norm(tangent(add(PEAK, dir, -1), dir));
+  player.fwd = norm(rotate(player.fwd, dir, (-Number(view.get("yaw") ?? 0) * Math.PI) / 180));
+  player.pitch = (Number(view.get("pitch") ?? 0) * Math.PI) / 180;
+  time = Number(view.get("t") ?? 0);
+  flashOn = view.get("flash") !== "0";
+  setTimeout(() => (help.style.display = "none"));
+}
 function save() {
   if (!dirty) return;
   try {

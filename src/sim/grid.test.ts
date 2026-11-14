@@ -52,7 +52,7 @@ test("neighbours are symmetric, ordered and about 1 m apart", () => {
     }
     // Counter-clockwise: consecutive neighbours are neighbours of each other.
     for (let m = 0; m < nb.length; m++) expect(neighbors(nb[m])).toContain(nb[(m + 1) % nb.length]);
-    const a = center(nb[0]), b = center(nb[1]);
+    const a = center(nb[0]).map((x, i) => x - c[i]), b = center(nb[1]).map((x, i) => x - c[i]);
     const turn = dot(c, [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]);
     expect(turn).toBeGreaterThan(0);
   }

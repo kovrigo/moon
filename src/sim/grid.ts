@@ -103,7 +103,7 @@ export function canonical(f: number, i: number, j: number, k: number): number {
   return colId(g, w.get(gv[0]) ?? 0, w.get(gv[1]) ?? 0);
 }
 
-const DELTAS: V3[] = [[1, 0, -1], [1, -1, 0], [0, -1, 1], [-1, 0, 1], [-1, 1, 0], [0, 1, -1]];
+const DELTAS: V3[] = [[0, 1, -1], [-1, 1, 0], [-1, 0, 1], [0, -1, 1], [1, -1, 0], [1, 0, -1]];
 
 const nbCache = new Map<number, number[]>();
 // Neighbours ordered counter-clockwise seen from outside: 6, or 5 at a pentagon.

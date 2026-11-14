@@ -478,6 +478,8 @@ function hud(lit: boolean) {
   const prog = $("progress");
   prog.style.display = holding && target ? "block" : "none";
   prog.style.setProperty("--p", `${Math.min(1, holdTime / COLLECT_TIME) * 360}deg`);
+  const pending = queue.length + busy.reduce((a, b) => a + b, 0);
+  $("loading").textContent = pending > 0 ? `Loading terrain… ${pending}` : "";
   $("target").textContent = target ? BLOCK_NAMES[world.get(target.col, target.layer)] : "";
 }
 

@@ -1,0 +1,558 @@
+import * as THREE from "three";
+import { BOTTOM, FACE_CENTRES, N, R0, type V3, center, colId, corners, cross, decode, dot, isWall, lattice, locate, neighbors, norm } from "../sim/grid";
+import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEAK, ROCK, SHIP, column, fromSouthPole } from "../sim/terrain";
+import { World, key } from "../sim/world";
+
+const CHUNK = 16;
+const VIEW = 170; // detailed terrain radius, metres
+const FAR = 1700; // coarse terrain radius
+const LUNAR_DAY = 3600; // seconds of game time
+const GAME_DAY = 1200; // 24 game hours
+const GRAVITY = 1.62;
+const WALK = 1; // cells per second, as in the design
+const RUN = 14 / 3.6; // test tool: 14 km/h
+const JUMP = 2.2;
+const RADIUS = 0.3, HEIGHT = 1.8, EYE = 1.62;
+const REACH = 5;
+const COLLECT_TIME = 2;
+const EARTH: V3 = norm([1, 0, -0.03]);
+const SLOTS = [LIGHT_REGOLITH, DARK_REGOLITH, ROCK, ICE, 0, 0, 0, 0, 0];
+const SAVE_KEY = "moon-step1-v1";
+
+const add = (a: V3, b: V3, s = 1): V3 => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s];
+const scale = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
+const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
+const tangent = (v: V3, up: V3): V3 => add(v, up, -dot(v, up));
+const rotate = (v: V3, axis: V3, ang: number): V3 => {
+  const c = Math.cos(ang), s = Math.sin(ang), k = dot(axis, v), x = cross(axis, v);
+  return [v[0] * c + x[0] * s + axis[0] * k * (1 - c), v[1] * c + x[1] * s + axis[1] * k * (1 - c), v[2] * c + x[2] * s + axis[2] * k * (1 - c)];
+};
+const vec = (v: V3) => new THREE.Vector3(v[0], v[1], v[2]);
+
+// ---------- renderer and scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, 14000);
+addEventListener("resize", () => {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+});
+
+const sun = new THREE.DirectionalLight(0xfff6e8, 3.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096);
+Object.assign(sun.shadow.camera, { left: -230, right: 230, top: 230, bottom: -230, near: 50, far: 3200 });
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.08;
+scene.add(sun, sun.target);
+scene.add(new THREE.HemisphereLight(0x8899bb, 0x111111, 0.05));
+const flashlight = new THREE.SpotLight(0xfff1d6, 18, 45, 0.42, 0.45, 1.4);
+scene.add(flashlight, flashlight.target);
+
+const sky = new THREE.Group();
+{
+  const n = 4000, pts = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const z = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, r = Math.sqrt(1 - z * z);
+    pts.set([r * Math.cos(a) * 10000, r * Math.sin(a) * 10000, z * 10000], i * 3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pts, 3));
+  sky.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0x9a9a9a, size: 1.4, sizeAttenuation: false })));
+}
+const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), new THREE.MeshBasicMaterial({ color: 0xfffbe8 }));
+sunDisc.scale.setScalar(10000 * Math.tan((0.267 * Math.PI) / 180));
+const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), new THREE.MeshLambertMaterial({ color: 0x4f7fd0, emissive: 0x060a14 }));
+earth.scale.setScalar(10000 * Math.tan((0.95 * Math.PI) / 180));
+earth.position.copy(vec(scale(EARTH, 10000)));
+sky.add(sunDisc, earth);
+scene.add(sky);
+
+// ---------- world and meshing ----------
+const world = new World();
+const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const workers: Worker[] = [];
+const busy: number[] = [];
+const WORKERS = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
+for (let w = 0; w < WORKERS; w++) {
+  const worker = new Worker("dist/mesher.worker.js", { type: "module" });
+  worker.onmessage = (e) => onMeshed(w, e.data);
+  workers.push(worker);
+  busy.push(0);
+}
+const broadcastEdits = (list: [number, number][]) => workers.forEach((w) => w.postMessage({ t: "edits", list }));
+
+interface Chunk { f: number; ci: number; cj: number; origin: V3; mesh?: THREE.Mesh; want: number; have: number; queued: boolean }
+const chunks = new Map<string, Chunk>();
+const chunkKey = (f: number, ci: number, cj: number) => `${f},${ci},${cj}`;
+const faceChunkCentres: (V3[] | undefined)[] = [];
+const PER_SIDE = Math.ceil((N + 1) / CHUNK);
+function chunkCentres(f: number): V3[] {
+  let list = faceChunkCentres[f];
+  if (!list) {
+    list = [];
+    for (let ci = 0; ci < PER_SIDE; ci++)
+      for (let cj = 0; cj < PER_SIDE; cj++) {
+        const i = Math.min(N, ci * CHUNK + 8), j = Math.min(N - i, cj * CHUNK + 8);
+        list.push(ci * CHUNK + cj * CHUNK <= N ? lattice(f, i, j, N - i - j) : [0, 0, 0]);
+      }
+    faceChunkCentres[f] = list;
+  }
+  return list;
+}
+
+let jobId = 0;
+const queue: Chunk[] = [];
+function request(c: Chunk) {
+  c.want = ++jobId;
+  if (!c.queued) { c.queued = true; queue.push(c); }
+}
+function pump(here: V3) {
+  queue.sort((a, b) => dot(b.origin, here) - dot(a.origin, here));
+  while (queue.length) {
+    let w = 0;
+    for (let i = 1; i < WORKERS; i++) if (busy[i] < busy[w]) w = i;
+    if (busy[w] >= 2) break;
+    const c = queue.shift()!;
+    c.queued = false;
+    busy[w]++;
+    workers[w].postMessage({ t: "chunk", id: c.want, key: chunkKey(c.f, c.ci, c.cj), f: c.f, ci: c.ci, cj: c.cj, origin: c.origin });
+  }
+}
+
+let farMesh: THREE.Mesh | undefined;
+let farAt: V3 | null = null;
+let farPending = false;
+function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Float32Array; nor: Float32Array; col: Float32Array }) {
+  busy[w]--;
+  if (m.t === "far") {
+    farPending = false;
+    const geo = geometry(m);
+    if (farMesh) { scene.remove(farMesh); farMesh.geometry.dispose(); }
+    farMesh = new THREE.Mesh(geo, terrainMat);
+    farMesh.position.copy(vec(farAt!));
+    scene.add(farMesh);
+    return;
+  }
+  const c = chunks.get(m.key!);
+  if (!c || m.id < c.have) return;
+  c.have = m.id;
+  if (c.mesh) { scene.remove(c.mesh); c.mesh.geometry.dispose(); c.mesh = undefined; }
+  if (m.pos.length === 0) return;
+  c.mesh = new THREE.Mesh(geometry(m), terrainMat);
+  c.mesh.position.copy(vec(c.origin));
+  c.mesh.castShadow = c.mesh.receiveShadow = true;
+  scene.add(c.mesh);
+}
+function geometry(m: { pos: Float32Array; nor: Float32Array; col: Float32Array }) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(m.pos, 3));
+  g.setAttribute("normal", new THREE.BufferAttribute(m.nor, 3));
+  g.setAttribute("color", new THREE.BufferAttribute(m.col, 3));
+  g.computeBoundingSphere();
+  return g;
+}
+
+function updateChunks(here: V3) {
+  const reach = Math.cos(VIEW / R0 + 0.66);
+  const keep = Math.cos((VIEW + 40) / R0);
+  const want = Math.cos((VIEW + 12) / R0);
+  for (let f = 0; f < 20; f++) {
+    if (dot(FACE_CENTRES[f], here) < reach) continue;
+    const list = chunkCentres(f);
+    for (let n = 0; n < list.length; n++) {
+      if (dot(list[n], here) < want) continue;
+      const ci = Math.floor(n / PER_SIDE), cj = n % PER_SIDE, k = chunkKey(f, ci, cj);
+      if (!chunks.has(k)) {
+        const c: Chunk = { f, ci, cj, origin: scale(list[n], R0), want: 0, have: 0, queued: false };
+        chunks.set(k, c);
+        request(c);
+      }
+    }
+  }
+  for (const [k, c] of chunks) {
+    if (dot(norm(c.origin), here) >= keep) continue;
+    if (c.mesh) { scene.remove(c.mesh); c.mesh.geometry.dispose(); }
+    chunks.delete(k);
+    const qi = queue.indexOf(c);
+    if (qi >= 0) queue.splice(qi, 1);
+  }
+  if (!farPending && (!farAt || R0 * Math.acos(Math.min(1, dot(norm(farAt), here))) > 60)) {
+    farPending = true;
+    farAt = scale(here, R0);
+    workers[0].postMessage({ t: "far", id: 0, here, inner: VIEW - 20, outer: FAR, origin: farAt });
+    busy[0]++;
+  }
+}
+
+function remeshAround(col: number) {
+  for (const x of [col, ...neighbors(col)]) {
+    const [f, i, j] = decode(x);
+    const c = chunks.get(chunkKey(f, Math.floor(i / CHUNK), Math.floor(j / CHUNK)));
+    if (c) request(c);
+  }
+}
+
+// ---------- the ship ----------
+const shipCol = locate(SHIP);
+const shipBase = BOTTOM + column(shipCol).s;
+{
+  const g = new THREE.Group();
+  const hull = new THREE.MeshLambertMaterial({ color: 0xc9ccd1 });
+  const dark = new THREE.MeshLambertMaterial({ color: 0x3a3d42 });
+  const pts = [[0, 1.2], [1.7, 1.2], [1.9, 2], [1.9, 5], [1.3, 6.6], [0.5, 7.4], [0, 7.6]].map(([x, y]) => new THREE.Vector2(x, y));
+  const body = new THREE.Mesh(new THREE.LatheGeometry(pts, 32), hull);
+  g.add(body);
+  for (let a = 0; a < 4; a++) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 2.2), dark);
+    const ang = (a * Math.PI) / 2 + Math.PI / 4;
+    leg.position.set(Math.cos(ang) * 2.1, 0.9, Math.sin(ang) * 2.1);
+    leg.rotation.set(Math.sin(ang) * 0.5, 0, -Math.cos(ang) * 0.5);
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.4, 0.12, 16), dark);
+    pad.position.set(Math.cos(ang) * 2.6, 0.06, Math.sin(ang) * 2.6);
+    g.add(leg, pad);
+  }
+  const hatch = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.5, 0.12), new THREE.MeshLambertMaterial({ color: 0x23262b, emissive: 0x332200 }));
+  hatch.position.set(0, 2.9, 1.9);
+  g.add(hatch);
+  g.traverse((o) => { o.castShadow = o.receiveShadow = true; });
+  g.position.copy(vec(scale(SHIP, shipBase)));
+  g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), vec(SHIP));
+  scene.add(g);
+}
+
+// ---------- player ----------
+const spawnDir = fromSouthPole(0.35, 23);
+const player = { pos: [0, 0, 0] as V3, vel: [0, 0, 0] as V3, fwd: [1, 0, 0] as V3, pitch: 0, col: -1, grounded: false };
+function spawn() {
+  player.col = locate(spawnDir);
+  player.pos = scale(spawnDir, BOTTOM + column(player.col).s + 0.01);
+  player.vel = [0, 0, 0];
+  player.fwd = norm(tangent(add(PEAK, spawnDir, -1), spawnDir));
+  player.pitch = 0.15;
+}
+spawn();
+
+const inventory = new Map<number, number>();
+let selected = 0;
+let time = 0; // game seconds
+let speed = 1;
+let radiation = 0;
+let flashOn = true;
+
+// ---------- save ----------
+let dirty = false;
+try {
+  const raw = localStorage.getItem(SAVE_KEY);
+  if (raw) {
+    const s = JSON.parse(raw);
+    world.load(s.edits);
+    for (const [b, n] of s.inv) inventory.set(b, n);
+    player.pos = s.pos; player.fwd = s.fwd; time = s.time; radiation = s.radiation;
+    player.col = locate(norm(player.pos));
+  }
+} catch { /* no save, or storage blocked */ }
+broadcastEdits([...world.edits]);
+function save() {
+  if (!dirty) return;
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({ edits: [...world.edits], inv: [...inventory], pos: player.pos, fwd: player.fwd, time, radiation }));
+    dirty = false;
+  } catch { /* storage blocked: play on without saving */ }
+}
+setInterval(save, 5000);
+addEventListener("beforeunload", save);
+
+// ---------- input ----------
+const keys = new Set<string>();
+let locked = false;
+let holding = false;
+let holdTime = 0;
+let holdKey = "";
+const canvas = renderer.domElement;
+const help = document.getElementById("help")!;
+canvas.addEventListener("click", () => canvas.requestPointerLock());
+help.addEventListener("click", () => canvas.requestPointerLock());
+document.addEventListener("pointerlockchange", () => {
+  locked = document.pointerLockElement === canvas;
+  help.style.display = locked ? "none" : "flex";
+  holding = false;
+});
+addEventListener("contextmenu", (e) => e.preventDefault());
+addEventListener("mousemove", (e) => {
+  if (!locked) return;
+  const up = norm(player.pos);
+  player.fwd = norm(rotate(player.fwd, up, -e.movementX * 0.0022));
+  player.pitch = Math.max(-1.55, Math.min(1.55, player.pitch - e.movementY * 0.0022));
+});
+addEventListener("mousedown", (e) => {
+  if (!locked) return;
+  if (e.button === 0) { holding = true; holdTime = 0; }
+  if (e.button === 2) place();
+});
+addEventListener("mouseup", (e) => { if (e.button === 0) holding = false; });
+addEventListener("keydown", (e) => {
+  keys.add(e.code);
+  if (e.code.startsWith("Digit") && e.code !== "Digit0") selected = Number(e.code.slice(5)) - 1;
+  if (e.code === "KeyF") flashOn = !flashOn;
+  if (e.code === "KeyT") { spawn(); dirty = true; }
+  if (e.code === "BracketRight") speed = Math.min(600, speed * 10);
+  if (e.code === "BracketLeft") speed = Math.max(1, speed / 10);
+  if (e.code === "KeyK") { for (const b of [LIGHT_REGOLITH, DARK_REGOLITH, ROCK, ICE]) inventory.set(b, (inventory.get(b) ?? 0) + 20); dirty = true; }
+  if (e.code === "KeyN" && !locked && confirm("Start a new world? Your changes are lost.")) {
+    try { localStorage.removeItem(SAVE_KEY); } catch { /* storage blocked */ }
+    location.reload();
+  }
+});
+addEventListener("keyup", (e) => keys.delete(e.code));
+
+// ---------- picking ----------
+interface Cell { col: number; layer: number }
+let target: Cell | null = null;
+let placeAt: Cell | null = null;
+function pick(eye: V3, dir: V3) {
+  target = placeAt = null;
+  let col = player.col, prev: Cell | null = null;
+  for (let t = 0.02; t < REACH; t += 0.03) {
+    const p = add(eye, dir, t);
+    col = locate(norm(p), col);
+    const layer = Math.floor(len(p) - BOTTOM);
+    if (prev && prev.col === col && prev.layer === layer) continue;
+    if (isWall(col)) return;
+    if (world.get(col, layer) !== AIR) {
+      target = { col, layer };
+      placeAt = prev;
+      return;
+    }
+    prev = { col, layer };
+  }
+}
+
+function edit(col: number, layer: number, block: number) {
+  world.set(col, layer, block);
+  broadcastEdits([[key(col, layer), block]]);
+  remeshAround(col);
+  dirty = true;
+}
+
+function collect() {
+  if (!target || target.layer <= 0) return;
+  const b = world.get(target.col, target.layer);
+  edit(target.col, target.layer, AIR);
+  inventory.set(b, (inventory.get(b) ?? 0) + 1);
+}
+
+function place() {
+  const b = SLOTS[selected];
+  if (!placeAt || !b || (inventory.get(b) ?? 0) <= 0) return;
+  // Never inside the player.
+  const r = len(player.pos);
+  const lo = Math.floor(r - BOTTOM), hi = Math.floor(r + HEIGHT - BOTTOM);
+  if (placeAt.layer >= lo && placeAt.layer <= hi) {
+    const c = center(placeAt.col);
+    const d = len(add(scale(c, r), player.pos, -1));
+    if (d < RADIUS + 0.6) return;
+  }
+  inventory.set(b, inventory.get(b)! - 1);
+  edit(placeAt.col, placeAt.layer, b);
+}
+
+// ---------- physics ----------
+function step(dt: number) {
+  const up = norm(player.pos);
+  player.fwd = norm(tangent(player.fwd, up));
+  const right = cross(player.fwd, up);
+  let wish: V3 = [0, 0, 0];
+  if (keys.has("KeyW")) wish = add(wish, player.fwd);
+  if (keys.has("KeyS")) wish = add(wish, player.fwd, -1);
+  if (keys.has("KeyD")) wish = add(wish, right);
+  if (keys.has("KeyA")) wish = add(wish, right, -1);
+  const run = keys.has("ShiftLeft") || keys.has("ShiftRight");
+  if (len(wish) > 0) wish = scale(norm(wish), run ? RUN : WALK);
+  let vr = dot(player.vel, up);
+  let vh = tangent(player.vel, up);
+  if (player.grounded) {
+    vh = wish;
+    if (keys.has("Space")) { vr = JUMP; player.grounded = false; }
+  } else {
+    vh = add(vh, add(wish, vh, -1), Math.min(1, 2 * dt));
+  }
+  vr -= GRAVITY * dt;
+  player.vel = add(vh, up, vr);
+  let p = add(player.pos, player.vel, dt);
+
+  // Walls between the player's column and its neighbours.
+  let r = len(p);
+  player.col = locate(norm(p), player.col);
+  const lo = Math.floor(r - BOTTOM + 0.05), hi = Math.floor(r - BOTTOM + HEIGHT - 0.05);
+  const c = center(player.col);
+  for (const n of neighbors(player.col)) {
+    let blocked = isWall(n);
+    for (let l = lo; !blocked && l <= hi; l++) blocked = world.get(n, l) !== AIR;
+    if (!blocked) continue;
+    const cc = scale(c, r), nn = scale(center(n), r);
+    const d = norm(add(nn, cc, -1));
+    const mid = scale(add(cc, nn), 0.5);
+    const pen = dot(add(p, mid, -1), d) + RADIUS;
+    if (pen > 0) {
+      p = add(p, d, -pen);
+      const vd = dot(player.vel, d);
+      if (vd > 0) player.vel = add(player.vel, d, -vd);
+    }
+  }
+  // The ship's hull.
+  const off = tangent(add(p, scale(SHIP, shipBase), -1), SHIP);
+  const ho = dot(add(p, scale(SHIP, shipBase), -1), SHIP);
+  if (ho > -1 && ho < 7.5 && len(off) < 2.0 + RADIUS && len(off) > 1e-6) p = add(p, norm(off), 2.0 + RADIUS - len(off));
+
+  // Floor and ceiling.
+  r = len(p);
+  const dir = norm(p);
+  player.col = locate(dir, player.col);
+  vr = dot(player.vel, dir);
+  const feet = Math.floor(r - BOTTOM);
+  if (world.get(player.col, feet) !== AIR) {
+    r = BOTTOM + feet + 1;
+    if (vr < 0) player.vel = add(player.vel, dir, -vr);
+  }
+  const head = Math.floor(r + HEIGHT - BOTTOM);
+  if (world.get(player.col, head) !== AIR && vr > 0) {
+    r = BOTTOM + head - HEIGHT - 0.001;
+    player.vel = add(player.vel, dir, -vr);
+  }
+  const below = Math.floor(r - BOTTOM - 0.02);
+  player.grounded = world.get(player.col, below) !== AIR && r - (BOTTOM + below + 1) < 0.03;
+  player.pos = scale(dir, r);
+}
+
+// ---------- HUD ----------
+const $ = (id: string) => document.getElementById(id)!;
+const hotbar = $("hotbar");
+for (let s = 0; s < 9; s++) {
+  const el = document.createElement("div");
+  el.className = "slot";
+  const b = SLOTS[s];
+  el.innerHTML = `<span class="key">${s + 1}</span>${b ? `<span class="swatch" style="background:rgb(${BLOCK_COLORS[b].map((x) => Math.round(x * 255)).join(",")})"></span><span class="name">${BLOCK_NAMES[b]}</span>` : ""}<span class="count"></span>`;
+  hotbar.appendChild(el);
+}
+const slotEls = [...hotbar.children] as HTMLElement[];
+function hud(lit: boolean) {
+  slotEls.forEach((el, s) => {
+    el.classList.toggle("sel", s === selected);
+    const b = SLOTS[s];
+    (el.querySelector(".count") as HTMLElement).textContent = b ? String(inventory.get(b) ?? 0) : "";
+  });
+  const day = Math.floor(time / GAME_DAY) + 1;
+  const mins = Math.floor(((time % GAME_DAY) / GAME_DAY) * 24 * 60);
+  const hh = String(Math.floor(mins / 60)).padStart(2, "0"), mm = String(mins % 60).padStart(2, "0");
+  const lunar = Math.floor(((time % LUNAR_DAY) / LUNAR_DAY) * 100);
+  $("clock").textContent = `Day ${day} · ${hh}:${mm} · lunar day ${lunar}%${speed > 1 ? ` · time ×${speed}` : ""}`;
+  $("radfill").style.width = `${radiation}%`;
+  $("radfill").style.background = radiation > 70 ? "#e5484d" : "#f5a524";
+  $("sunstate").textContent = lit ? "In sunlight: radiation rising" : "In shadow";
+  $("sunstate").className = lit ? "lit" : "";
+  const prog = $("progress");
+  prog.style.display = holding && target ? "block" : "none";
+  prog.style.setProperty("--p", `${Math.min(1, holdTime / COLLECT_TIME) * 360}deg`);
+  $("target").textContent = target ? BLOCK_NAMES[world.get(target.col, target.layer)] : "";
+}
+
+// ---------- target outline ----------
+const outline = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7 }));
+scene.add(outline);
+let outlined = "";
+function drawOutline() {
+  const k = target ? `${target.col},${target.layer}` : "";
+  if (k === outlined) return;
+  outlined = k;
+  outline.visible = !!target;
+  if (!target) return;
+  const c = center(target.col), r0 = BOTTOM + target.layer - 0.01, r1 = r0 + 1.02;
+  const o = scale(c, r0);
+  const cs = corners(target.col).map((x) => norm(add(c, add(x, c, -1), 1.04)));
+  const pts: number[] = [];
+  const push = (v: V3) => pts.push(v[0] - o[0], v[1] - o[1], v[2] - o[2]);
+  cs.forEach((a, m) => {
+    const b = cs[(m + 1) % cs.length];
+    for (const r of [r0, r1]) { push(scale(a, r)); push(scale(b, r)); }
+    push(scale(a, r0)); push(scale(a, r1));
+  });
+  outline.geometry.dispose();
+  outline.geometry = new THREE.BufferGeometry();
+  outline.geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
+  outline.position.copy(vec(o));
+}
+
+// ---------- main loop ----------
+let last = performance.now();
+let chunkTimer = 0, sunTimer = 0, lit = false, faintTimer = 0;
+function frame(now: number) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const gdt = dt * speed;
+  time += gdt;
+
+  if (faintTimer > 0) {
+    faintTimer -= dt;
+    if (faintTimer <= 0) $("faint").style.display = "none";
+  } else if (locked) {
+    for (let t = 0; t < dt; t += 1 / 120) step(Math.min(1 / 120, dt - t));
+  }
+
+  const up = norm(player.pos);
+  const eye = add(player.pos, up, EYE);
+  const look = norm(add(scale(player.fwd, Math.cos(player.pitch)), up, Math.sin(player.pitch)));
+  camera.position.copy(vec(eye));
+  camera.up.copy(vec(up));
+  camera.lookAt(vec(add(eye, look)));
+
+  const theta = Math.PI + (2 * Math.PI * time) / LUNAR_DAY;
+  const S: V3 = [Math.cos(theta), Math.sin(theta), 0];
+  sun.position.copy(vec(add(player.pos, S, 1500)));
+  sun.target.position.copy(vec(player.pos));
+  sky.position.copy(camera.position);
+  sunDisc.position.copy(vec(scale(S, 10000)));
+  flashlight.intensity = flashOn ? 18 : 0;
+  flashlight.position.copy(vec(add(eye, cross(look, up), 0.25)));
+  flashlight.target.position.copy(vec(add(eye, look, 10)));
+
+  sunTimer -= dt;
+  if (sunTimer <= 0) {
+    sunTimer = 0.25;
+    lit = world.rayClear(eye, S);
+  }
+  radiation = Math.max(0, Math.min(100, radiation + (lit ? 100 / 180 : -100 / 600) * gdt));
+  if (radiation >= 100 && faintTimer <= 0) {
+    faintTimer = 3;
+    $("faint").style.display = "flex";
+    radiation = 0;
+    spawn();
+  }
+
+  pick(eye, look);
+  const tk = target ? `${target.col},${target.layer}` : "";
+  if (tk !== holdKey) { holdKey = tk; holdTime = 0; }
+  if (holding && target) {
+    holdTime += dt;
+    if (holdTime >= COLLECT_TIME) { collect(); holdTime = 0; }
+  } else holdTime = 0;
+  drawOutline();
+
+  chunkTimer -= dt;
+  if (chunkTimer <= 0) { chunkTimer = 0.4; updateChunks(up); }
+  pump(up);
+  hud(lit);
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// Debug hook for automated checks.
+(window as unknown as { moon: unknown }).moon = { player, world, chunks, get time() { return time; }, set time(t: number) { time = t; }, colId };

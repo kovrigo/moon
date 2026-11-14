@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moon prototype</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font: 14px/1.4 system-ui, sans-serif; color: #e8e8e8; }
+  canvas { display: block; }
+  #hud { position: fixed; inset: 0; pointer-events: none; }
+  #crosshair { position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; }
+  #crosshair::before, #crosshair::after { content: ""; position: absolute; background: rgba(255,255,255,.8); }
+  #crosshair::before { left: 6px; top: 0; width: 2px; height: 14px; }
+  #crosshair::after { top: 6px; left: 0; width: 14px; height: 2px; }
+  #progress { display: none; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%;
+    background: conic-gradient(rgba(255,255,255,.85) var(--p), transparent 0); -webkit-mask: radial-gradient(circle, transparent 16px, #000 17px); mask: radial-gradient(circle, transparent 16px, #000 17px); }
+  #target { position: absolute; left: 50%; top: calc(50% + 30px); transform: translateX(-50%); font-size: 12px; opacity: .75; }
+  #hotbar { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; }
+  .slot { position: relative; width: 62px; height: 62px; background: rgba(20,20,22,.7); border: 1px solid rgba(255,255,255,.18); border-radius: 6px; }
+  .slot.sel { border-color: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,.35); }
+  .slot .key { position: absolute; left: 5px; top: 3px; font-size: 11px; opacity: .7; }
+  .slot .swatch { position: absolute; left: 18px; top: 12px; width: 26px; height: 26px; border-radius: 4px; }
+  .slot .name { position: absolute; left: 0; right: 0; bottom: 3px; font-size: 9px; text-align: center; opacity: .8; }
+  .slot .count { position: absolute; right: 5px; top: 3px; font-size: 12px; font-weight: 600; }
+  #status { position: absolute; top: 14px; left: 16px; display: grid; gap: 6px; text-shadow: 0 1px 2px #000; }
+  #rad { width: 220px; height: 10px; background: rgba(255,255,255,.12); border-radius: 5px; overflow: hidden; }
+  #radfill { height: 100%; width: 0; }
+  #sunstate.lit { color: #f5a524; }
+  #hint { position: absolute; top: 14px; right: 16px; text-align: right; font-size: 12px; opacity: .7; text-shadow: 0 1px 2px #000; }
+  #help, #faint { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.72); }
+  #faint { display: none; font-size: 20px; }
+  .card { max-width: 620px; padding: 24px 28px; background: #111214; border: 1px solid #2a2c30; border-radius: 10px; cursor: pointer; }
+  .card h1 { margin: 0 0 4px; font-size: 22px; }
+  .card h2 { margin: 16px 0 6px; font-size: 14px; color: #f5a524; }
+  .card ul { margin: 0; padding-left: 18px; }
+  .card .go { margin-top: 18px; font-weight: 600; }
+  kbd { padding: 0 5px; border: 1px solid #555; border-radius: 3px; font: 12px ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="crosshair"></div>
+  <div id="progress"></div>
+  <div id="target"></div>
+  <div id="status">
+    <div id="clock"></div>
+    <div>Radiation</div>
+    <div id="rad"><div id="radfill"></div></div>
+    <div id="sunstate"></div>
+  </div>
+  <div id="hint"><kbd>Esc</kbd> help and release the mouse</div>
+  <div id="hotbar"></div>
+</div>
+<div id="help">
+  <div class="card">
+    <h1>Moon: prototype step 1</h1>
+    <div>You have landed in a crater at the south pole. Its floor never sees the sun and holds ice. The peak on its rim is always in sunlight. Sunlight builds up radiation: stay in the shade when you can.</div>
+    <h2>Controls</h2>
+    <ul>
+      <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk, <kbd>Space</kbd> jump, mouse to look</li>
+      <li>Hold the left button 2 seconds: collect the cell you look at</li>
+      <li>Right click: place the selected block</li>
+      <li><kbd>1</kbd>–<kbd>9</kbd> select a block, <kbd>F</kbd> flashlight, <kbd>Esc</kbd> release the mouse</li>
+    </ul>
+    <h2>Test tools, not game features</h2>
+    <ul>
+      <li><kbd>Shift</kbd> run at 14 km/h, <kbd>T</kbd> back to the ship</li>
+      <li><kbd>]</kbd> speed up time ×10, <kbd>[</kbd> slow it down</li>
+      <li><kbd>K</kbd> add 20 of each block, <kbd>N</kbd> new world (here, with the mouse released)</li>
+    </ul>
+    <div class="go">Click to play</div>
+  </div>
+</div>
+<div id="faint">You fainted from radiation. You wake up beside the ship.</div>
+<script type="module" src="dist/main.js"></script>
+</body>
+</html>

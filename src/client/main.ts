@@ -223,10 +223,12 @@ const shipBase = BOTTOM + column(shipCol).s;
   const body = new THREE.Mesh(new THREE.LatheGeometry(pts, 32), hull);
   g.add(body);
   for (let a = 0; a < 4; a++) {
-    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 2.2), dark);
     const ang = (a * Math.PI) / 2 + Math.PI / 4;
-    leg.position.set(Math.cos(ang) * 2.1, 0.9, Math.sin(ang) * 2.1);
-    leg.rotation.set(Math.sin(ang) * 0.5, 0, -Math.cos(ang) * 0.5);
+    const top = new THREE.Vector3(Math.cos(ang) * 1.7, 1.9, Math.sin(ang) * 1.7);
+    const foot = new THREE.Vector3(Math.cos(ang) * 2.6, 0.1, Math.sin(ang) * 2.6);
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, top.distanceTo(foot)), dark);
+    leg.position.copy(top).add(foot).multiplyScalar(0.5);
+    leg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), top.clone().sub(foot).normalize());
     const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.4, 0.12, 16), dark);
     pad.position.set(Math.cos(ang) * 2.6, 0.06, Math.sin(ang) * 2.6);
     g.add(leg, pad);

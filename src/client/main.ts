@@ -587,4 +587,9 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // Debug hook for automated checks.
-(window as unknown as { moon: unknown }).moon = { player, world, chunks, get time() { return time; }, set time(t: number) { time = t; }, colId };
+(window as unknown as { moon: unknown }).moon = {
+  player, world, chunks, inventory, keys, step, collect, place,
+  get target() { return target; }, get placeAt() { return placeAt; }, get pending() { return queue.length + busy.reduce((a, b) => a + b, 0); },
+  get radiation() { return radiation; }, get lit() { return lit; },
+  get time() { return time; }, set time(t: number) { time = t; }, select(s: number) { selected = s; },
+};

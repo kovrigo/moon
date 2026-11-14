@@ -504,7 +504,7 @@ function hud(lit: boolean) {
   $("sunstate").className = lit ? "lit" : "";
   const prog = $("progress");
   prog.style.display = (holding || autoCollect) && target ? "block" : "none";
-  $("cruise").textContent = cruise ? `Auto ${cruise === RUN ? "run" : "walk"}: Q to stop` : "";
+  $("cruise").textContent = cruise ? `Auto ${cruise === RUN ? "run: Shift+Q" : "walk: Q"} to stop` : "";
   prog.style.setProperty("--p", `${Math.min(1, holdTime / COLLECT_TIME) * 360}deg`);
   const pending = queue.length + busy.reduce((a, b) => a + b, 0);
   $("loading").textContent = pending > 0 ? `Loading terrain… ${pending}` : "";

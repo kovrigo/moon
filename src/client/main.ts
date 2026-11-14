@@ -309,6 +309,9 @@ let locked = false;
 let holding = false;
 let holdTime = 0;
 let holdKey = "";
+// Test conveniences: Q walks on by itself (Shift+Q runs), E collects without holding the mouse button.
+let cruise = 0;
+let autoCollect = false;
 const canvas = renderer.domElement;
 const help = document.getElementById("help")!;
 canvas.addEventListener("click", () => canvas.requestPointerLock());
@@ -335,6 +338,11 @@ addEventListener("keydown", (e) => {
   keys.add(e.code);
   if (e.code.startsWith("Digit") && e.code !== "Digit0") selected = Number(e.code.slice(5)) - 1;
   if (e.code === "KeyF") flashOn = !flashOn;
+  if (e.code === "KeyQ") {
+    const want = e.shiftKey ? RUN : WALK;
+    cruise = cruise === want ? 0 : want;
+  }
+  if (e.code === "KeyE" && locked) autoCollect = !autoCollect;
   if (e.code === "KeyT") { spawn(); dirty = true; }
   if (e.code === "BracketRight") speed = Math.min(600, speed * 10);
   if (e.code === "BracketLeft") speed = Math.max(1, speed / 10);
@@ -411,6 +419,7 @@ function step(dt: number) {
   if (keys.has("KeyA")) wish = add(wish, right, -1);
   const run = keys.has("ShiftLeft") || keys.has("ShiftRight");
   if (len(wish) > 0) wish = scale(norm(wish), run ? RUN : WALK);
+  else if (cruise) wish = scale(player.fwd, cruise);
   let vr = dot(player.vel, up);
   let vh = tangent(player.vel, up);
   if (player.grounded) {
@@ -494,7 +503,8 @@ function hud(lit: boolean) {
   $("sunstate").textContent = lit ? "In sunlight: radiation rising" : "In shadow";
   $("sunstate").className = lit ? "lit" : "";
   const prog = $("progress");
-  prog.style.display = holding && target ? "block" : "none";
+  prog.style.display = (holding || autoCollect) && target ? "block" : "none";
+  $("cruise").textContent = cruise ? `Auto ${cruise === RUN ? "run" : "walk"}: Q to stop` : "";
   prog.style.setProperty("--p", `${Math.min(1, holdTime / COLLECT_TIME) * 360}deg`);
   const pending = queue.length + busy.reduce((a, b) => a + b, 0);
   $("loading").textContent = pending > 0 ? `Loading terrain… ${pending}` : "";
@@ -576,10 +586,10 @@ function frame(now: number) {
 
   pick(eye, look);
   const tk = target ? `${target.col},${target.layer}` : "";
-  if (tk !== holdKey) { holdKey = tk; holdTime = 0; }
-  if (holding && target) {
+  if (tk !== holdKey) { holdKey = tk; holdTime = 0; autoCollect = false; }
+  if ((holding || autoCollect) && target) {
     holdTime += dt;
-    if (holdTime >= COLLECT_TIME) { collect(); holdTime = 0; }
+    if (holdTime >= COLLECT_TIME) { collect(); holdTime = 0; autoCollect = false; }
   } else holdTime = 0;
   drawOutline();
 
@@ -594,7 +604,7 @@ requestAnimationFrame(frame);
 
 // Debug hook for automated checks.
 (window as unknown as { moon: unknown }).moon = {
-  player, world, chunks, inventory, keys, step, collect, place,
+  player, world, chunks, inventory, keys, step, collect, place, get cruise() { return cruise; }, get autoCollect() { return autoCollect; },
   get target() { return target; }, get placeAt() { return placeAt; }, get pending() { return queue.length + busy.reduce((a, b) => a + b, 0); },
   get radiation() { return radiation; }, get lit() { return lit; },
   get time() { return time; }, set time(t: number) { time = t; }, select(s: number) { selected = s; },

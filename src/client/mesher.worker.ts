@@ -97,7 +97,7 @@ function meshChunk(f: number, ci: number, cj: number, origin: V3) {
 }
 
 // Coarse terrain beyond the detailed chunks, so the view reaches the horizon.
-const FAR_STEP = 22; // divides N exactly, so faces meet without gaps
+const FAR_STEP = 11; // divides N exactly, so faces meet without gaps
 function meshFar(here: V3, inner: number, outer: number, origin: V3) {
   const b = new Buf(origin);
   const cosOuter = Math.cos(outer / R0 + 0.66); // 0.65 rad: face centre to its corners

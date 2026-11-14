@@ -5,7 +5,7 @@ import { World, key } from "../sim/world";
 
 const CHUNK = 16;
 const VIEW = Number(new URLSearchParams(location.hash.slice(1)).get("view")) || 170; // detailed terrain radius, metres
-const FAR = 1700; // coarse terrain radius
+const FAR = 1500; // coarse terrain radius
 const LUNAR_DAY = 3600; // seconds of game time
 const GAME_DAY = 1200; // 24 game hours
 const GRAVITY = 1.62;
@@ -78,6 +78,18 @@ scene.add(sky);
 // ---------- world and meshing ----------
 const world = new World();
 const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+// Coarse terrain: the shader cuts a hole round the player where the detailed chunks are.
+const farMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const farUniforms = { uCenter: { value: new THREE.Vector3() }, uHole: { value: VIEW - 8 } };
+farMat.onBeforeCompile = (sh) => {
+  Object.assign(sh.uniforms, farUniforms);
+  sh.vertexShader = sh.vertexShader
+    .replace("#include <common>", "#include <common>\nvarying vec3 vWorld;")
+    .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+  sh.fragmentShader = sh.fragmentShader
+    .replace("#include <common>", "#include <common>\nvarying vec3 vWorld;\nuniform vec3 uCenter;\nuniform float uHole;")
+    .replace("void main() {", "void main() {\n  if (distance(vWorld, uCenter) < uHole) discard;");
+};
 const workers: Worker[] = [];
 const busy: number[] = [];
 const WORKERS = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
@@ -136,7 +148,7 @@ function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Floa
     farPending = false;
     const geo = geometry(m);
     if (farMesh) { scene.remove(farMesh); farMesh.geometry.dispose(); }
-    farMesh = new THREE.Mesh(geo, terrainMat);
+    farMesh = new THREE.Mesh(geo, farMat);
     farMesh.position.copy(vec(farAt!));
     scene.add(farMesh);
     return;
@@ -184,10 +196,10 @@ function updateChunks(here: V3) {
     const qi = queue.indexOf(c);
     if (qi >= 0) queue.splice(qi, 1);
   }
-  if (!farPending && (!farAt || R0 * Math.acos(Math.min(1, dot(norm(farAt), here))) > 60)) {
+  if (!farPending && (!farAt || R0 * Math.acos(Math.min(1, dot(norm(farAt), here))) > 250)) {
     farPending = true;
     farAt = scale(here, R0);
-    workers[0].postMessage({ t: "far", id: 0, here, inner: VIEW - 20, outer: FAR, origin: farAt });
+    workers[0].postMessage({ t: "far", id: 0, here, inner: 0, outer: FAR, origin: farAt });
     busy[0]++;
   }
 }
@@ -537,6 +549,7 @@ function frame(now: number) {
   sun.position.copy(vec(add(player.pos, S, 1500)));
   sun.target.position.copy(vec(player.pos));
   sky.position.copy(camera.position);
+  farUniforms.uCenter.value.copy(vec(player.pos));
   sunDisc.position.copy(vec(scale(S, 10000)));
   flashlight.intensity = flashOn ? 18 : 0;
   flashlight.position.copy(vec(add(eye, cross(look, up), 0.25)));

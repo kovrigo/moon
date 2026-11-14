@@ -35,6 +35,8 @@ renderer.setPixelRatio(Math.min(2, devicePixelRatio));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x000000);
@@ -53,7 +55,7 @@ sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.08;
 scene.add(sun, sun.target);
 scene.add(new THREE.HemisphereLight(0x8899bb, 0x111111, 0.05));
-const flashlight = new THREE.SpotLight(0xfff1d6, 18, 45, 0.42, 0.45, 1.4);
+const flashlight = new THREE.SpotLight(0xfff1d6, 10, 45, 0.42, 0.45, 1.5);
 scene.add(flashlight, flashlight.target);
 
 const sky = new THREE.Group();
@@ -555,7 +557,7 @@ function frame(now: number) {
   sky.position.copy(camera.position);
   farUniforms.uCenter.value.copy(vec(player.pos));
   sunDisc.position.copy(vec(scale(S, 10000)));
-  flashlight.intensity = flashOn ? 18 : 0;
+  flashlight.intensity = flashOn ? 10 : 0;
   flashlight.position.copy(vec(add(eye, cross(look, up), 0.25)));
   flashlight.target.position.copy(vec(add(eye, look, 10)));
 

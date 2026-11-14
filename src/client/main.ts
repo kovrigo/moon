@@ -50,12 +50,13 @@ addEventListener("resize", () => {
 const sun = new THREE.DirectionalLight(0xfff6e8, 3.2);
 sun.castShadow = true;
 sun.shadow.mapSize.set(4096, 4096);
-Object.assign(sun.shadow.camera, { left: -230, right: 230, top: 230, bottom: -230, near: 50, far: 3200 });
+// The light sits 1500 m toward the sun: shadows come from up to 1450 m away, as in the sunlight check.
+Object.assign(sun.shadow.camera, { left: -230, right: 230, top: 230, bottom: -230, near: 50, far: 1800 });
 sun.shadow.camera.updateProjectionMatrix();
-sun.shadow.bias = -0.0004;
-sun.shadow.normalBias = 0.08;
+sun.shadow.bias = -0.0001;
+sun.shadow.normalBias = 0.05;
 scene.add(sun, sun.target);
-scene.add(new THREE.HemisphereLight(0x8899bb, 0x111111, 0.05));
+scene.add(new THREE.AmbientLight(0x8899bb, 0.04)); // faint fill; a hemisphere light would point one way on a sphere
 const flashlight = new THREE.SpotLight(0xfff1d6, 10, 45, 0.42, 0.45, 1.5);
 scene.add(flashlight, flashlight.target);
 
@@ -80,7 +81,8 @@ scene.add(sky);
 
 // ---------- world and meshing ----------
 const world = new World();
-const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+// Both sides cast shadows: with the sun on the horizon, back faces alone leave gaps.
+const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide });
 // Coarse terrain: the shader cuts a hole round the player where the detailed chunks are.
 // It also casts shadows: with the sun near the horizon, a shadow can come from a kilometre away.
 const farMat = new THREE.MeshLambertMaterial({ vertexColors: true });

@@ -85,7 +85,7 @@ const world = new World();
 const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide });
 // Coarse terrain: the shader cuts a hole round the player where the detailed chunks are.
 // It also casts shadows: with the sun near the horizon, a shadow can come from a kilometre away.
-const farMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const farMat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide });
 const farDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
 const farUniforms = { uCenter: { value: new THREE.Vector3() }, uHole: { value: VIEW - 8 } };
 farMat.onBeforeCompile = farDepth.onBeforeCompile = (sh) => {

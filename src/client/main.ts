@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { BOTTOM, FACE_CENTRES, N, R0, type V3, center, colId, corners, cross, decode, dot, isWall, lattice, locate, neighbors, norm } from "../sim/grid";
-import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_PATCH, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEAK, PEAK_VARIANTS, ROCK, SHIP, column, fromSouthPole, setPeakVariant } from "../sim/terrain";
+import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_PATCH, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEAK, ROCK, SHIP, column, fromSouthPole } from "../sim/terrain";
 import { World, key } from "../sim/world";
 
 const CHUNK = 16;
@@ -19,11 +19,17 @@ const REACH = 5;
 const COLLECT_TIME = 2;
 const EARTH: V3 = norm([1, 0, -0.03]);
 const SLOTS = [LIGHT_REGOLITH, DARK_REGOLITH, ROCK, ICE, 0, 0, 0, 0, 0];
-// Test tool: P switches between peak variants (the page reloads with ?peak=N).
-const PEAK_V = Math.min(PEAK_VARIANTS.length - 1, Math.max(0, Number(new URLSearchParams(location.search).get("peak")) || 0));
-setPeakVariant(PEAK_V);
-const SAVE_KEY = `moon-step1-v1-peak${PEAK_V}`;
-const FLASH = [{ name: "off", angle: 0.42, power: 0 }, { name: "narrow", angle: 0.42, power: 10 }, { name: "wide", angle: 0.65, power: 16 }, { name: "widest", angle: 0.95, power: 24 }];
+const SAVE_KEY = "moon-step1-v2"; // v2: the lower, wider peak
+// Flashlight modes: reach is where the beam is still clearly visible on a wall facing you.
+// Light falls off gentler than the inverse square so that both the near ground and a wall
+// 1 km away fit on screen, as an eye adapted to the dark would see them.
+const FLASH_DECAY = 0.6, FLASH_FAR = 0.2;
+const FLASH = [
+  { name: "off", angle: 0.42, penumbra: 0.35, reach: 0 },
+  { name: "narrow, 1 km", angle: 0.42, penumbra: 0.35, reach: 1000 },
+  { name: "wide, 600 m", angle: 0.65, penumbra: 0.5, reach: 600 },
+  { name: "widest, 400 m", angle: 0.95, penumbra: 0.6, reach: 400 },
+];
 
 const add = (a: V3, b: V3, s = 1): V3 => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s];
 const scale = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
@@ -63,7 +69,13 @@ sun.shadow.bias = -0.0001;
 sun.shadow.normalBias = 0.05;
 scene.add(sun, sun.target);
 scene.add(new THREE.AmbientLight(0x8899bb, 0.04)); // faint fill; a hemisphere light would point one way on a sphere
-const flashlight = new THREE.SpotLight(0xfff1d6, 10, 45, 0.42, 0.45, 1.5);
+const flashlight = new THREE.SpotLight(0xfff1d6, 0, 0, 0.42, 0.35, FLASH_DECAY);
+// Hills and walls block the beam, so it cannot light the far side of a rise.
+flashlight.castShadow = true;
+flashlight.shadow.mapSize.set(2048, 2048);
+Object.assign(flashlight.shadow.camera, { near: 0.3, far: 1300 });
+flashlight.shadow.bias = -0.0002;
+flashlight.shadow.normalBias = 0.05;
 scene.add(flashlight, flashlight.target);
 
 const sky = new THREE.Group();
@@ -124,7 +136,6 @@ const WORKERS = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1
 for (let w = 0; w < WORKERS; w++) {
   const worker = new Worker("dist/mesher.worker.js", { type: "module" });
   worker.onmessage = (e) => onMeshed(w, e.data);
-  worker.postMessage({ t: "peak", v: PEAK_V });
   workers.push(worker);
   busy.push(0);
 }
@@ -357,8 +368,6 @@ function spawn(i = 0) {
   toastTime = 3;
 }
 spawn();
-toast = PEAK_VARIANTS[PEAK_V].name;
-toastTime = 4;
 
 const inventory = new Map<number, number>();
 let selected = 0;
@@ -394,7 +403,7 @@ if (testView) {
   player.fwd = norm(rotate(player.fwd, dir, (-Number(view.get("yaw") ?? 0) * Math.PI) / 180));
   player.pitch = (Number(view.get("pitch") ?? 0) * Math.PI) / 180;
   time = Number(view.get("t") ?? 0);
-  if (view.get("flash") === "0") flashMode = 0;
+  if (view.has("flash")) flashMode = Number(view.get("flash")) % FLASH.length;
   if (view.get("tp") === "1") thirdPerson = true;
   setTimeout(() => (help.style.display = "none"));
 }
@@ -448,7 +457,6 @@ addEventListener("keydown", (e) => {
     toastTime = 2;
   }
   if (e.code === "KeyV" && !e.repeat) thirdPerson = !thirdPerson;
-  if (e.code === "KeyP" && !e.repeat) location.search = `?peak=${(PEAK_V + 1) % PEAK_VARIANTS.length}`;
   if (e.code === "KeyQ") {
     const want = e.shiftKey ? RUN : WALK;
     cruise = cruise === want ? 0 : want;
@@ -698,8 +706,12 @@ function frame(now: number) {
   sky.position.copy(camera.position);
   farUniforms.uCenter.value.copy(vec(player.pos));
   sunDisc.position.copy(vec(scale(S, 10000)));
-  flashlight.intensity = FLASH[flashMode].power;
-  flashlight.angle = FLASH[flashMode].angle;
+  const fm = FLASH[flashMode];
+  flashlight.visible = fm.reach > 0;
+  flashlight.intensity = FLASH_FAR * fm.reach ** FLASH_DECAY;
+  flashlight.distance = fm.reach * 1.3;
+  flashlight.angle = fm.angle;
+  flashlight.penumbra = fm.penumbra;
   flashlight.position.copy(vec(add(eye, cross(look, up), 0.25)));
   flashlight.target.position.copy(vec(add(eye, look, 10)));
 

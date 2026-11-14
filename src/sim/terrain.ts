@@ -17,7 +17,7 @@ export function fromSouthPole(az: number, dist: number): V3 {
 export const CRATER_RADIUS = 75;
 export const PEAK = fromSouthPole(0, 85);
 export const SHIP = fromSouthPole(0.35, 28);
-const DARK_PATCH = fromSouthPole(2.1, 170);
+export const DARK_PATCH = fromSouthPole(2.1, 170);
 
 function hash(x: number, y: number, z: number, seed: number): number {
   let h = Math.imul(x | 0, 0x8da6b343) ^ Math.imul(y | 0, 0xd8163841) ^ Math.imul(z | 0, 0xcb1ab31f) ^ seed;

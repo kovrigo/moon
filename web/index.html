@@ -17,6 +17,7 @@
   #progress { display: none; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%;
     background: conic-gradient(rgba(255,255,255,.85) var(--p), transparent 0); -webkit-mask: radial-gradient(circle, transparent 16px, #000 17px); mask: radial-gradient(circle, transparent 16px, #000 17px); }
   #target { position: absolute; left: 50%; top: calc(50% + 30px); transform: translateX(-50%); font-size: 12px; opacity: .75; }
+  #toast { position: absolute; top: 30%; left: 50%; transform: translateX(-50%); font-size: 20px; text-shadow: 0 1px 3px #000; }
   #hotbar { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; }
   .slot { position: relative; width: 62px; height: 62px; background: rgba(20,20,22,.7); border: 1px solid rgba(255,255,255,.18); border-radius: 6px; }
   .slot.sel { border-color: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,.35); }
@@ -53,6 +54,7 @@
     <div id="cruise"></div>
   </div>
   <div id="hint"><kbd>Esc</kbd> help and release the mouse</div>
+  <div id="toast"></div>
   <div id="hotbar"></div>
 </div>
 <div id="help">
@@ -68,7 +70,7 @@
     </ul>
     <h2>Test tools, not game features</h2>
     <ul>
-      <li><kbd>Shift</kbd> run at 14 km/h, <kbd>T</kbd> back to the ship</li>
+      <li><kbd>Shift</kbd> run at 14 km/h, <kbd>T</kbd> jump to the next place: ship, peak, dark plain</li>
       <li><kbd>Q</kbd> walk on by itself, <kbd>Shift</kbd>+<kbd>Q</kbd> run on by itself; the same keys again stop</li>
       <li><kbd>E</kbd> collect the cell you look at without holding the button; <kbd>E</kbd> again cancels</li>
       <li><kbd>]</kbd> speed up time ×10, <kbd>[</kbd> slow it down</li>

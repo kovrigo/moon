@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { BOTTOM, FACE_CENTRES, N, R0, type V3, center, colId, corners, cross, decode, dot, isWall, lattice, locate, neighbors, norm } from "../sim/grid";
-import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEAK, ROCK, SHIP, column, fromSouthPole } from "../sim/terrain";
+import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_PATCH, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEAK, ROCK, SHIP, column, fromSouthPole } from "../sim/terrain";
 import { World, key } from "../sim/world";
 
 const CHUNK = 16;
@@ -82,13 +82,15 @@ scene.add(sky);
 const world = new World();
 const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
 // Coarse terrain: the shader cuts a hole round the player where the detailed chunks are.
+// It also casts shadows: with the sun near the horizon, a shadow can come from a kilometre away.
 const farMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const farDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
 const farUniforms = { uCenter: { value: new THREE.Vector3() }, uHole: { value: VIEW - 8 } };
-farMat.onBeforeCompile = (sh) => {
+farMat.onBeforeCompile = farDepth.onBeforeCompile = (sh) => {
   Object.assign(sh.uniforms, farUniforms);
   sh.vertexShader = sh.vertexShader
     .replace("#include <common>", "#include <common>\nvarying vec3 vWorld;")
-    .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+    .replace("#include <project_vertex>", "#include <project_vertex>\nvWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
   sh.fragmentShader = sh.fragmentShader
     .replace("#include <common>", "#include <common>\nvarying vec3 vWorld;\nuniform vec3 uCenter;\nuniform float uHole;")
     .replace("void main() {", "void main() {\n  if (distance(vWorld, uCenter) < uHole) discard;");
@@ -152,6 +154,8 @@ function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Floa
     const geo = geometry(m);
     if (farMesh) { scene.remove(farMesh); farMesh.geometry.dispose(); }
     farMesh = new THREE.Mesh(geo, farMat);
+    farMesh.customDepthMaterial = farDepth;
+    farMesh.castShadow = true;
     farMesh.position.copy(vec(farAt!));
     scene.add(farMesh);
     return;
@@ -246,14 +250,25 @@ const shipBase = BOTTOM + column(shipCol).s;
 }
 
 // ---------- player ----------
-const spawnDir = fromSouthPole(0.75, 22);
+// Test tool: T jumps between these places in turn.
+const PLACES: { name: string; at: V3; look: V3 }[] = [
+  { name: "The ship", at: fromSouthPole(0.75, 22), look: PEAK },
+  { name: "The peak of eternal light", at: PEAK, look: [0, 0, -1] },
+  { name: "The dark plain outside the crater", at: DARK_PATCH, look: PEAK },
+];
+let placeIdx = 0;
+let toast = "", toastTime = 0;
 const player = { pos: [0, 0, 0] as V3, vel: [0, 0, 0] as V3, fwd: [1, 0, 0] as V3, pitch: 0, col: -1, grounded: false };
-function spawn() {
-  player.col = locate(spawnDir);
-  player.pos = scale(spawnDir, BOTTOM + column(player.col).s + 0.01);
+function spawn(i = 0) {
+  const { name, at, look } = PLACES[i];
+  placeIdx = i;
+  player.col = locate(at);
+  player.pos = scale(at, BOTTOM + column(player.col).s + 0.01);
   player.vel = [0, 0, 0];
-  player.fwd = norm(tangent(add(PEAK, spawnDir, -1), spawnDir));
+  player.fwd = norm(tangent(add(look, at, -1), at));
   player.pitch = 0.15;
+  toast = name;
+  toastTime = 3;
 }
 spawn();
 
@@ -344,7 +359,7 @@ addEventListener("keydown", (e) => {
     cruise = cruise === want ? 0 : want;
   }
   if (e.code === "KeyE" && locked) autoCollect = !autoCollect;
-  if (e.code === "KeyT") { spawn(); dirty = true; }
+  if (e.code === "KeyT") { spawn((placeIdx + 1) % PLACES.length); dirty = true; }
   if (e.code === "BracketRight") speed = Math.min(600, speed * 10);
   if (e.code === "BracketLeft") speed = Math.max(1, speed / 10);
   if (e.code === "KeyK") { for (const b of [LIGHT_REGOLITH, DARK_REGOLITH, ROCK, ICE]) inventory.set(b, (inventory.get(b) ?? 0) + 20); dirty = true; }
@@ -505,6 +520,7 @@ function hud(lit: boolean) {
   $("sunstate").className = lit ? "lit" : "";
   const prog = $("progress");
   prog.style.display = (holding || autoCollect) && target ? "block" : "none";
+  $("toast").textContent = toastTime > 0 ? toast : "";
   $("cruise").textContent = cruise ? `Auto ${cruise === RUN ? "run: Shift+Q" : "walk: Q"} to stop` : "";
   prog.style.setProperty("--p", `${Math.min(1, holdTime / COLLECT_TIME) * 360}deg`);
   const pending = queue.length + busy.reduce((a, b) => a + b, 0);
@@ -545,6 +561,7 @@ function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   const gdt = dt * speed;
+  toastTime -= dt;
   time += gdt;
 
   if (faintTimer > 0) {

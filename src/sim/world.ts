@@ -33,7 +33,7 @@ export class World {
   }
 
   // True when a straight line from `from` toward the unit direction `dir` reaches open sky.
-  rayClear(from: V3, dir: V3, maxDist = 900): boolean {
+  rayClear(from: V3, dir: V3, maxDist = 1500): boolean {
     let col = -1;
     const top = BOTTOM + LAYERS;
     // Steps grow with distance: far terrain only matters in bulk.

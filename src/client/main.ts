@@ -229,7 +229,7 @@ const shipBase = BOTTOM + column(shipCol).s;
 }
 
 // ---------- player ----------
-const spawnDir = fromSouthPole(0.35, 23);
+const spawnDir = fromSouthPole(0.75, 22);
 const player = { pos: [0, 0, 0] as V3, vel: [0, 0, 0] as V3, fwd: [1, 0, 0] as V3, pitch: 0, col: -1, grounded: false };
 function spawn() {
   player.col = locate(spawnDir);
@@ -268,7 +268,9 @@ if (testView) {
   const dir = fromSouthPole((Number(view.get("az") ?? 0) * Math.PI) / 180, Number(view.get("d")));
   player.col = locate(dir);
   player.pos = scale(dir, BOTTOM + column(player.col).s + 0.01);
-  player.fwd = norm(tangent(add(PEAK, dir, -1), dir));
+  // Yaw 0 faces the peak; standing on the peak, it faces away from the pole.
+  const toPeak = tangent(add(PEAK, dir, -1), dir);
+  player.fwd = norm(len(toPeak) > 1e-5 ? toPeak : tangent(add(dir, [0, 0, -1], -1), dir));
   player.fwd = norm(rotate(player.fwd, dir, (-Number(view.get("yaw") ?? 0) * Math.PI) / 180));
   player.pitch = (Number(view.get("pitch") ?? 0) * Math.PI) / 180;
   time = Number(view.get("t") ?? 0);

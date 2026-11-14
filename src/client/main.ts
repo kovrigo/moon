@@ -605,6 +605,7 @@ requestAnimationFrame(frame);
 
 // Debug hook for automated checks.
 (window as unknown as { moon: unknown }).moon = {
+  renderer, scene, sun, camera,
   player, world, chunks, inventory, keys, step, collect, place, get cruise() { return cruise; }, get autoCollect() { return autoCollect; },
   get target() { return target; }, get placeAt() { return placeAt; }, get pending() { return queue.length + busy.reduce((a, b) => a + b, 0); },
   get radiation() { return radiation; }, get lit() { return lit; },

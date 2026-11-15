@@ -81,7 +81,7 @@ flashlight.castShadow = true;
 flashlight.shadow.mapSize.set(2048, 2048);
 Object.assign(flashlight.shadow.camera, { near: 0.3, far: 1300 });
 flashlight.shadow.bias = -0.0002;
-flashlight.shadow.normalBias = 0.15;
+flashlight.shadow.normalBias = 0.4; // less and the edge of the beam frays on grazing ground
 scene.add(flashlight, flashlight.target);
 
 const sky = new THREE.Group();
@@ -342,7 +342,7 @@ const arms: THREE.Group[] = [];
     glove.position.z = -0.08;
     arm.add(sleeve, cuff, glove);
     // From the shoulder, off screen below, toward the middle of the view.
-    arm.position.set(0.3 * side, -0.33, -0.42);
+    arm.position.set(0.28 * side, -0.24, -0.5);
     arm.rotation.set(0.35, 0.28 * side, 0);
     hands.add(arm);
     arms.push(arm);
@@ -358,7 +358,7 @@ function poseHands(dt: number, up: V3, look: V3, lamp: number) {
   arms.forEach((arm, i) => {
     const side = i === 0 ? 1 : -1;
     const phase = stride + (i === 0 ? 0 : Math.PI);
-    arm.position.set(0.3 * side + 0.012 * bob * Math.sin(phase), -0.33 - 0.02 * bob * Math.abs(Math.cos(phase)), -0.42);
+    arm.position.set(0.28 * side + 0.012 * bob * Math.sin(phase), -0.24 - 0.02 * bob * Math.abs(Math.cos(phase)), -0.5);
     // The right hand digs while you collect, and jabs when you place a block.
     const dig = i === 0 && working ? 0.3 * Math.sin(performance.now() / 70) : 0;
     const jab = i === 0 ? 0.5 * Math.sin((punch / 0.25) * Math.PI) : 0;

@@ -26,7 +26,9 @@ const SAVE_KEY = "moon-step1-v3"; // v3: smooth ground
 // 1 km away fit on screen, as an eye adapted to the dark would see them.
 const FLASH_DECAY = 0.6, FLASH_FAR = 0.2;
 // Shift+F: lamp power. Full is half the first version's power; reach shrinks with it.
-const POWER = [{ name: "full", k: 0.5 }, { name: "low", k: 0.2 }, { name: "very low", k: 0.1 }];
+// `hours`: game seconds a full battery lasts at that power.
+const POWER = [{ name: "full", k: 0.5, hours: 600 }, { name: "low", k: 0.2, hours: 1500 }, { name: "very low", k: 0.1, hours: 3000 }];
+const BATTERY_CHARGE = 120; // game seconds in sunlight from empty to full
 const reachOf = (mode: { reach: number }, k: number) => mode.reach * k ** (1 / FLASH_DECAY);
 const FLASH = [
   { name: "off", angle: 0.42, penumbra: 0.35, reach: 0 },
@@ -132,22 +134,32 @@ const world = new World();
 // Both sides cast shadows: with the sun on the horizon, back faces alone leave gaps.
 const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide });
 terrainMat.onBeforeCompile = styleTerrain;
-// Coarse terrain: the shader cuts a hole round the player where the detailed chunks are.
+// Coarse terrain: the shader cuts a hole round the player where the finer terrain is.
 // It also casts shadows: with the sun near the horizon, a shadow can come from a kilometre away.
-const farMat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide });
-const farDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
-const farUniforms = { uCenter: { value: new THREE.Vector3() }, uHole: { value: VIEW - 8 } };
-const cutHole = (sh: THREE.WebGLProgramParametersWithUniforms) => {
-  Object.assign(sh.uniforms, farUniforms);
-  sh.vertexShader = sh.vertexShader
-    .replace("#include <common>", "#include <common>\nvarying vec3 vWorld;")
-    .replace("#include <project_vertex>", "#include <project_vertex>\nvWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
-  sh.fragmentShader = sh.fragmentShader
-    .replace("#include <common>", "#include <common>\nvarying vec3 vWorld;\nuniform vec3 uCenter;\nuniform float uHole;")
-    .replace("void main() {", "void main() {\n  if (distance(vWorld, uCenter) < uHole) discard;");
-};
-farDepth.onBeforeCompile = cutHole;
-farMat.onBeforeCompile = (sh) => { cutHole(sh); styleTerrain(sh); };
+// Two rings: a finer one out to 520 m, so near slopes and crater walls keep their shape, and a
+// coarse one to the horizon. Each sits a little lower than the one inside it, so where they
+// overlap the finer one shows.
+const farCenter = { value: new THREE.Vector3() };
+const RINGS = [
+  { step: 4, outer: 520, hole: VIEW - 8, sink: 0.3, rebuild: 80, worker: 1 },
+  { step: 11, outer: FAR, hole: 400, sink: 0.9, rebuild: 250, worker: 0 },
+].map((r) => {
+  const uniforms = { uCenter: farCenter, uHole: { value: r.hole } };
+  const cutHole = (sh: THREE.WebGLProgramParametersWithUniforms) => {
+    Object.assign(sh.uniforms, uniforms);
+    sh.vertexShader = sh.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vWorld;")
+      .replace("#include <project_vertex>", "#include <project_vertex>\nvWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vWorld;\nuniform vec3 uCenter;\nuniform float uHole;")
+      .replace("void main() {", "void main() {\n  if (distance(vWorld, uCenter) < uHole) discard;");
+  };
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide });
+  const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  depth.onBeforeCompile = cutHole;
+  mat.onBeforeCompile = (sh) => { cutHole(sh); styleTerrain(sh); };
+  return { ...r, mat, depth, mesh: undefined as THREE.Mesh | undefined, at: null as V3 | null, pending: false };
+});
 const workers: Worker[] = [];
 const busy: number[] = [];
 const WORKERS = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
@@ -198,20 +210,17 @@ function pump(here: V3) {
   }
 }
 
-let farMesh: THREE.Mesh | undefined;
-let farAt: V3 | null = null;
-let farPending = false;
 function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Float32Array; nor: Float32Array; col: Float32Array; blk: Float32Array; edg: Float32Array }) {
   busy[w]--;
   if (m.t === "far") {
-    farPending = false;
-    const geo = geometry(m);
-    if (farMesh) { scene.remove(farMesh); farMesh.geometry.dispose(); }
-    farMesh = new THREE.Mesh(geo, farMat);
-    farMesh.customDepthMaterial = farDepth;
-    farMesh.castShadow = true;
-    farMesh.position.copy(vec(farAt!));
-    scene.add(farMesh);
+    const ring = RINGS[m.id];
+    ring.pending = false;
+    if (ring.mesh) { scene.remove(ring.mesh); ring.mesh.geometry.dispose(); }
+    ring.mesh = new THREE.Mesh(geometry(m), ring.mat);
+    ring.mesh.customDepthMaterial = ring.depth;
+    ring.mesh.castShadow = true;
+    ring.mesh.position.copy(vec(ring.at!));
+    scene.add(ring.mesh);
     return;
   }
   const c = chunks.get(m.key!);
@@ -259,12 +268,14 @@ function updateChunks(here: V3) {
     const qi = queue.indexOf(c);
     if (qi >= 0) queue.splice(qi, 1);
   }
-  if (!farPending && (!farAt || R0 * Math.acos(Math.min(1, dot(norm(farAt), here))) > 250)) {
-    farPending = true;
-    farAt = scale(here, R0);
-    workers[0].postMessage({ t: "far", id: 0, here, inner: 0, outer: FAR, origin: farAt });
-    busy[0]++;
-  }
+  RINGS.forEach((ring, id) => {
+    if (ring.pending || (ring.at && R0 * Math.acos(Math.min(1, dot(norm(ring.at), here))) <= ring.rebuild)) return;
+    ring.pending = true;
+    ring.at = scale(here, R0);
+    const w = ring.worker % workers.length;
+    workers[w].postMessage({ t: "far", id, here, inner: 0, outer: ring.outer, origin: ring.at, step: ring.step, sink: ring.sink });
+    busy[w]++;
+  });
 }
 
 function remeshAround(col: number) {
@@ -305,74 +316,61 @@ const shipBase = BOTTOM + surfaceHeight(SHIP);
   scene.add(g);
 }
 
-// ---------- the astronaut ----------
-// A stylized 1.8 m spacesuit, seen in the third-person view (V) to judge sizes.
-const suit = new THREE.Group();
-const limbs: Record<"armL" | "armR" | "legL" | "legR", THREE.Group> = {} as never;
+// ---------- hands ----------
+// The suit's arms at the bottom of the view, as in first-person block games. They are drawn
+// after the world, over a cleared depth buffer, so they never sink into a wall.
+const handScene = new THREE.Scene();
+const hands = new THREE.Group();
+const handSun = new THREE.DirectionalLight(0xfff6e8, 0);
+const handLamp = new THREE.PointLight(0xfff1d6, 0, 3, 1);
+handScene.add(hands, handSun, handLamp, new THREE.AmbientLight(0x8899bb, 0.06));
+const arms: THREE.Group[] = [];
 {
   const white = new THREE.MeshLambertMaterial({ color: 0xe9e9e4 });
   const grey = new THREE.MeshLambertMaterial({ color: 0x8a8d92 });
-  const gold = new THREE.MeshStandardMaterial({ color: 0xd8a032, metalness: 0.9, roughness: 0.25 });
-  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.3, 6, 16), white);
-  torso.scale.set(1.15, 1, 0.8);
-  torso.position.y = 1.2;
-  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.17, 24, 16), white);
-  helmet.position.y = 1.62;
-  const visor = new THREE.Mesh(new THREE.SphereGeometry(0.15, 24, 12, -Math.PI * 0.35, Math.PI * 0.7, Math.PI * 0.3, Math.PI * 0.35), gold);
-  visor.position.set(0, 1.62, 0.035);
-  const pack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.55, 0.2), grey);
-  pack.position.set(0, 1.25, -0.27);
-  suit.add(torso, helmet, visor, pack);
-  const limb = (name: keyof typeof limbs, x: number, y: number, r: number, l: number, end: THREE.Mesh) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(x, y, 0);
-    const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, l, 4, 12), white);
-    m.position.y = -(l / 2 + r * 0.6);
-    end.position.y = -(l + r);
-    pivot.add(m, end);
-    suit.add(pivot);
-    limbs[name] = pivot;
-  };
-  const glove = () => new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 8), grey);
-  const boot = () => { const b = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.1, 0.28), grey); b.geometry.translate(0, 0.02, 0.05); return b; };
-  limb("armL", 0.3, 1.4, 0.075, 0.45, glove());
-  limb("armR", -0.3, 1.4, 0.075, 0.45, glove());
-  limb("legL", 0.12, 0.92, 0.1, 0.7, boot());
-  limb("legR", -0.12, 0.92, 0.1, 0.7, boot());
-  suit.traverse((o) => {
-    o.castShadow = o.receiveShadow = true;
-    // The lamp sits on the helmet: the suit casts no shadow in its own beam.
-    o.onBeforeShadow = (_r, obj, _c, shadowCamera) => { if (shadowCamera === flashlight.shadow.camera) obj.modelViewMatrix.makeScale(0, 0, 0); };
-  });
-  suit.visible = false;
-  scene.add(suit);
-}
-let thirdPerson = false, stride = 0;
-let facing: V3 = [1, 0, 0]; // the suit turns to where it moves
-function poseSuit(dt: number, up: V3) {
-  const vh = tangent(player.vel, up);
-  const speedH = len(vh);
-  let swing = 0, arm = 0;
-  if (player.grounded) {
-    stride += (speedH / 0.9) * dt * Math.PI;
-    const amp = Math.min(0.75, speedH * 0.45);
-    swing = Math.sin(stride) * amp;
-    arm = swing * 0.8;
+  for (const side of [1, -1]) {
+    const arm = new THREE.Group();
+    const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.42, 4, 12), white);
+    sleeve.rotation.x = Math.PI / 2;
+    sleeve.position.z = 0.24;
+    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.05, 14), grey);
+    cuff.rotation.x = Math.PI / 2;
+    cuff.position.z = -0.02;
+    const glove = new THREE.Mesh(new THREE.SphereGeometry(0.068, 14, 10), grey);
+    glove.scale.set(1, 0.8, 1.25);
+    glove.position.z = -0.08;
+    arm.add(sleeve, cuff, glove);
+    // From the shoulder, off screen below, toward the middle of the view.
+    arm.position.set(0.3 * side, -0.33, -0.42);
+    arm.rotation.set(0.35, 0.28 * side, 0);
+    hands.add(arm);
+    arms.push(arm);
   }
-  const tuck = player.grounded ? 0 : 0.35;
-  limbs.legL.rotation.x = swing - tuck;
-  limbs.legR.rotation.x = -swing - tuck * 0.5;
-  limbs.armL.rotation.x = -arm - tuck * 0.6;
-  limbs.armR.rotation.x = arm - tuck * 0.6;
-  limbs.armL.rotation.z = 0.12 + tuck * 0.5;
-  limbs.armR.rotation.z = -0.12 - tuck * 0.5;
-  if (speedH > 0.2) facing = norm(vh);
-  facing = norm(tangent(facing, up));
-  if (!(len(facing) > 0.5)) facing = player.fwd;
-  const f = facing, r = cross(f, up);
-  suit.matrixAutoUpdate = false;
-  suit.matrix.makeBasis(vec(scale(r, -1)), vec(up), vec(f)).setPosition(vec(player.pos));
-  suit.matrixWorldNeedsUpdate = true;
+}
+let stride = 0, punch = 0;
+function poseHands(dt: number, up: V3, look: V3, lamp: number) {
+  const speedH = len(tangent(player.vel, up));
+  if (player.grounded) stride += (speedH / 0.9) * dt * Math.PI;
+  const bob = player.grounded ? Math.min(1, speedH) : 0;
+  const working = (holding || autoCollect) && target;
+  punch = Math.max(0, punch - dt);
+  arms.forEach((arm, i) => {
+    const side = i === 0 ? 1 : -1;
+    const phase = stride + (i === 0 ? 0 : Math.PI);
+    arm.position.set(0.3 * side + 0.012 * bob * Math.sin(phase), -0.33 - 0.02 * bob * Math.abs(Math.cos(phase)), -0.42);
+    // The right hand digs while you collect, and jabs when you place a block.
+    const dig = i === 0 && working ? 0.3 * Math.sin(performance.now() / 70) : 0;
+    const jab = i === 0 ? 0.5 * Math.sin((punch / 0.25) * Math.PI) : 0;
+    arm.rotation.set(0.35 + dig + jab - (player.grounded ? 0 : 0.15), 0.28 * side, 0);
+  });
+  hands.position.copy(camera.position);
+  hands.quaternion.copy(camera.quaternion);
+  // Light on the hands: the sun when you stand in it, and the lamp's spill.
+  handSun.intensity = lit ? sun.intensity : 0;
+  handSun.position.copy(camera.position).add(vec(scale(sunDir, 10)));
+  handSun.target.position.copy(camera.position);
+  handLamp.position.copy(vec(add(add(player.pos, up, EYE), look, 0.3)));
+  handLamp.intensity = lamp * 0.25;
 }
 
 // ---------- player ----------
@@ -403,6 +401,8 @@ let selected = 0;
 let time = 0; // game seconds
 let speed = 1;
 let radiation = 0;
+let battery = 100; // the lamp's, in percent
+let sunDir: V3 = [1, 0, 0];
 let flashMode = 1, powerMode = 0;
 
 // ---------- save ----------
@@ -413,7 +413,7 @@ try {
     const s = JSON.parse(raw);
     world.load(s.edits);
     for (const [b, n] of s.inv) inventory.set(b, n);
-    player.pos = s.pos; player.fwd = s.fwd; time = s.time; radiation = s.radiation;
+    player.pos = s.pos; player.fwd = s.fwd; time = s.time; radiation = s.radiation; battery = s.battery ?? 100;
     player.col = locate(norm(player.pos));
   }
 } catch { /* no save, or storage blocked */ }
@@ -433,13 +433,12 @@ if (testView) {
   player.pitch = (Number(view.get("pitch") ?? 0) * Math.PI) / 180;
   time = Number(view.get("t") ?? 0);
   if (view.has("flash")) flashMode = Number(view.get("flash")) % FLASH.length;
-  if (view.get("tp") === "1") thirdPerson = true;
   setTimeout(() => (help.style.display = "none"));
 }
 function save() {
   if (!dirty) return;
   try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify({ edits: [...world.edits], inv: [...inventory], pos: player.pos, fwd: player.fwd, time, radiation }));
+    localStorage.setItem(SAVE_KEY, JSON.stringify({ edits: [...world.edits], inv: [...inventory], pos: player.pos, fwd: player.fwd, time, radiation, battery }));
     dirty = false;
   } catch { /* storage blocked: play on without saving */ }
 }
@@ -501,7 +500,6 @@ addEventListener("keydown", (e) => {
     toast = fm.reach ? `Flashlight: ${fm.name}, power ${POWER[powerMode].name}, reach ${Math.round(reachOf(fm, POWER[powerMode].k))} m` : "Flashlight: off";
     toastTime = 2.5;
   }
-  if (e.code === "KeyV" && !e.repeat) thirdPerson = !thirdPerson;
   if (e.code === "KeyQ") {
     const want = e.shiftKey ? RUN : WALK;
     cruise = cruise === want ? 0 : want;
@@ -573,6 +571,7 @@ function place() {
   }
   inventory.set(b, inventory.get(b)! - 1);
   edit(placeAt.col, placeAt.layer, b);
+  punch = 0.25;
 }
 
 // ---------- auto walk (test tool) ----------
@@ -867,6 +866,9 @@ function hud(lit: boolean) {
   $("clock").textContent = `Day ${day} · ${hh}:${mm} · lunar day ${lunar}%${speed > 1 ? ` · time ×${speed}` : ""}`;
   $("radfill").style.width = `${radiation}%`;
   $("radfill").style.background = radiation > 70 ? "#e5484d" : "#f5a524";
+  $("batfill").style.width = `${battery}%`;
+  $("batfill").style.background = battery < 20 ? "#e5484d" : "#4cc3ff";
+  $("battext").textContent = `Lamp battery ${Math.round(battery)}%${lit && battery < 100 ? ", charging" : ""}`;
   $("sunstate").textContent = lit ? "In sunlight: radiation rising" : "In shadow";
   $("sunstate").className = lit ? "lit" : "";
   const prog = $("progress");
@@ -916,34 +918,22 @@ function frame(now: number) {
   const up = norm(player.pos);
   const eye = add(player.pos, up, EYE);
   const look = camDir();
-  suit.visible = thirdPerson;
-  poseSuit(dt, up);
-  let cam = eye;
-  if (thirdPerson) {
-    // Back off along the view line, stopping short of terrain.
-    let d = 0.3, col = player.col;
-    for (; d < 4; d += 0.1) {
-      const p = add(eye, look, -d);
-      col = locate(norm(p), col);
-      if (world.solidAt(col, norm(p), len(p) - BOTTOM)) break;
-    }
-    cam = add(eye, look, -(d - 0.3));
-  }
-  camera.position.copy(vec(cam));
+  camera.position.copy(vec(eye));
   camera.up.copy(vec(up));
-  camera.lookAt(vec(add(cam, look)));
+  camera.lookAt(vec(add(eye, look)));
 
   const theta = Math.PI + (2 * Math.PI * time) / LUNAR_DAY;
   const S: V3 = [Math.cos(theta), Math.sin(theta), 0];
+  sunDir = S;
   sun.position.copy(vec(add(player.pos, S, 1500)));
   sun.target.position.copy(vec(player.pos));
   sky.position.copy(camera.position);
-  farUniforms.uCenter.value.copy(vec(player.pos));
+  farCenter.value.copy(vec(player.pos));
   sunDisc.position.copy(vec(scale(S, 10000)));
   earth.quaternion.copy(camera.quaternion);
   earthSun.value.copy(vec(S)).applyQuaternion(camera.quaternion.clone().invert());
   const fm = FLASH[flashMode];
-  flashlight.visible = fm.reach > 0;
+  flashlight.visible = fm.reach > 0 && battery > 0;
   flashlight.intensity = POWER[powerMode].k * FLASH_FAR * fm.reach ** FLASH_DECAY;
   flashlight.distance = reachOf(fm, POWER[powerMode].k) * 1.5;
   flashlight.angle = fm.angle;
@@ -957,6 +947,11 @@ function frame(now: number) {
     lit = world.rayClear(eye, S);
   }
   radiation = Math.max(0, Math.min(100, radiation + (lit ? 100 / 180 : -100 / 600) * gdt));
+  // The lamp's battery charges in sunlight and drains while the lamp burns in the dark.
+  const was = battery;
+  if (lit) battery = Math.min(100, battery + (100 / BATTERY_CHARGE) * gdt);
+  else if (fm.reach > 0) battery = Math.max(0, battery - (100 / POWER[powerMode].hours) * gdt);
+  if (battery === 0 && was > 0) { toast = "Lamp battery empty: it charges in sunlight"; toastTime = 3; }
   if (radiation >= 100 && faintTimer <= 0) {
     faintTimer = 3;
     $("faint").style.display = "flex";
@@ -976,8 +971,16 @@ function frame(now: number) {
   if (chunkTimer <= 0) { chunkTimer = 0.4; updateChunks(up); }
   pump(up);
   hud(lit);
-  if (INKED.includes(styleUniform.value) && comic) comic.render(scene, camera, styleUniform.value >= 5 ? 1 : 0);
-  else renderer.render(scene, camera);
+  poseHands(dt, up, look, flashlight.visible ? flashlight.intensity : 0);
+  const draw = () => {
+    renderer.render(scene, camera);
+    renderer.autoClear = false;
+    renderer.clearDepth();
+    renderer.render(handScene, camera);
+    renderer.autoClear = true;
+  };
+  if (INKED.includes(styleUniform.value) && comic) comic.render(draw, styleUniform.value >= 5 ? 1 : 0);
+  else draw();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
@@ -988,6 +991,6 @@ requestAnimationFrame(frame);
   player, world, chunks, inventory, keys, step, collect, place, get cruise() { return cruise; }, get autoCollect() { return autoCollect; },
   get target() { return target; }, get placeAt() { return placeAt; }, get pending() { return queue.length + busy.reduce((a, b) => a + b, 0); },
   get radiation() { return radiation; }, get lit() { return lit; },
-  walkTo, grid: { locate, neighbors, center }, get route() { return route; }, get thirdPerson() { return thirdPerson; }, set thirdPerson(v: boolean) { thirdPerson = v; },
+  walkTo, grid: { locate, neighbors, center }, get route() { return route; }, get battery() { return battery; }, set battery(v: number) { battery = v; },
   get time() { return time; }, set time(t: number) { time = t; }, select(s: number) { selected = s; },
 };

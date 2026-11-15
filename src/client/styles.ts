@@ -143,7 +143,7 @@ export function styleTerrain(sh: THREE.WebGLProgramParametersWithUniforms) {
     float de = min(vEdge.x, min(vEdge.y, vEdge.z));
     float line = (1.0 - smoothstep(0.0, 1.4 * fwidth(de), de)) * clamp(2.0 - length(vViewPosition) / 60.0, 0.0, 1.0);
     float lo = dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722)) * 1.1;
-    vec3 marked = lo > 0.2 ? outgoingLight * 0.4 : lo > 0.04 ? outgoingLight * 0.12 : lo > 0.006 ? outgoingLight * 0.1 : outgoingLight + vec3(0.012);
+    vec3 marked = lo > 0.2 ? outgoingLight * min(0.4, 0.12 / lo) : lo > 0.04 ? outgoingLight * 0.12 : lo > 0.006 ? outgoingLight * 0.1 : outgoingLight + vec3(0.012);
     outgoingLight = mix(outgoingLight, marked, line);
   }
   #include <opaque_fragment>`,
@@ -213,7 +213,7 @@ export function comicPass(renderer: THREE.WebGLRenderer, far: number) {
   scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat));
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   return {
-    render(world: THREE.Scene, camera: THREE.Camera, mode: number) {
+    render(draw: () => void, mode: number) {
       mat.uniforms.uMode.value = mode;
       const s = renderer.getDrawingBufferSize(new THREE.Vector2());
       if (s.x !== target.width || s.y !== target.height) {
@@ -222,7 +222,7 @@ export function comicPass(renderer: THREE.WebGLRenderer, far: number) {
         mat.uniforms.uScale.value = renderer.getPixelRatio();
       }
       renderer.setRenderTarget(target);
-      renderer.render(world, camera);
+      draw();
       renderer.setRenderTarget(null);
       renderer.render(scene, cam);
     },

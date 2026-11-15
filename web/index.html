@@ -27,7 +27,8 @@
   .slot .count { position: absolute; right: 5px; top: 3px; font-size: 12px; font-weight: 600; }
   #status { position: absolute; top: 14px; left: 16px; display: grid; gap: 6px; text-shadow: 0 1px 2px #000; }
   #rad { width: 220px; height: 10px; background: rgba(255,255,255,.12); border-radius: 5px; overflow: hidden; }
-  #radfill { height: 100%; width: 0; }
+  #radfill, #batfill { height: 100%; width: 0; }
+  #bat { width: 220px; height: 10px; background: rgba(255,255,255,.12); border-radius: 5px; overflow: hidden; }
   #sunstate.lit { color: #f5a524; }
   #hint { position: absolute; top: 14px; right: 16px; text-align: right; font-size: 12px; opacity: .7; text-shadow: 0 1px 2px #000; }
   #help, #faint { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.72); }
@@ -49,6 +50,8 @@
     <div id="clock"></div>
     <div>Radiation</div>
     <div id="rad"><div id="radfill"></div></div>
+    <div id="battext">Lamp battery</div>
+    <div id="bat"><div id="batfill"></div></div>
     <div id="sunstate"></div>
     <div id="loading"></div>
     <div id="cruise"></div>
@@ -68,7 +71,7 @@
       <li>Hold the left button 2 seconds: collect the cell you look at</li>
       <li>Right click: place the selected block</li>
       <li>Natural ground is smooth. Slopes steeper than 40° slide you down: dig steps to climb them</li>
-      <li><kbd>1</kbd>–<kbd>9</kbd> select a block, <kbd>F</kbd> flashlight: narrow, wide, widest, off; <kbd>Shift</kbd>+<kbd>F</kbd> its power, <kbd>Esc</kbd> release the mouse</li>
+      <li><kbd>1</kbd>–<kbd>9</kbd> select a block, <kbd>F</kbd> flashlight: narrow, wide, widest, off; <kbd>Shift</kbd>+<kbd>F</kbd> its power: full, low, very low. The lamp runs on a battery that charges in sunlight. <kbd>Esc</kbd> release the mouse</li>
     </ul>
     <h2>Test tools, not game features</h2>
     <ul>
@@ -78,7 +81,6 @@
       <li><kbd>]</kbd> speed up time ×10, <kbd>[</kbd> slow it down</li>
       <li>Right click a cell out of reach: walk there by itself, cell by cell (<kbd>Shift</kbd>+right click runs); <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> stops</li>
       <li><kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>7</kbd> the look of the ground: realistic, stylized low-poly, black-and-white comic, survey contour lines (in shadow), painted by slope and height, pastel and ink, pastel and ink with drawn hexagon borders (<kbd>Alt</kbd> works too)</li>
-      <li><kbd>V</kbd> see yourself from behind</li>
       <li><kbd>K</kbd> add 20 of each block, <kbd>N</kbd> new world (here, with the mouse released)</li>
     </ul>
     <div class="go">Click to play</div>

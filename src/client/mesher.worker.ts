@@ -217,8 +217,8 @@ function meshChunk(f: number, ci: number, cj: number, origin: V3) {
 const hexagon = (K: (m: number) => V3, n: number): Pt[] => Array.from({ length: n }, (_, m) => ({ d: K(m), h: 0, e: OUTER }));
 
 // Coarse terrain beyond the detailed chunks, so the view reaches the horizon.
-const FAR_STEP = 11; // divides N exactly, so faces meet without gaps
-function meshFar(here: V3, inner: number, outer: number, origin: V3) {
+// `step` divides N exactly, so faces meet without gaps; `sink` lowers the ring under the finer one inside it.
+function meshFar(here: V3, inner: number, outer: number, origin: V3, FAR_STEP: number, sink: number) {
   const b = new Buf(origin);
   const cosOuter = Math.cos(outer / R0 + 0.66); // 0.65 rad: face centre to its corners
   for (let f = 0; f < 20; f++) {
@@ -229,7 +229,7 @@ function meshFar(here: V3, inner: number, outer: number, origin: V3) {
       let v = cache.get(kk);
       if (!v) {
         const p = lattice(f, i, j, N - i - j);
-        const r = BOTTOM + SEA + height(p) - 0.3;
+        const r = BOTTOM + SEA + height(p) - sink;
         const rgb = BLOCK_COLORS[columnAt(p).dark ? DARK_REGOLITH : LIGHT_REGOLITH];
         v = [at(p, r), rgb];
         cache.set(kk, v);
@@ -283,7 +283,7 @@ self.onmessage = (e: MessageEvent) => {
     const out = meshChunk(m.f, m.ci, m.cj, m.origin);
     (self as unknown as Worker).postMessage({ t: "chunk", id: m.id, key: m.key, ...out }, [out.pos.buffer, out.nor.buffer, out.col.buffer, out.blk.buffer, out.edg.buffer]);
   } else if (m.t === "far") {
-    const out = meshFar(m.here, m.inner, m.outer, m.origin);
+    const out = meshFar(m.here, m.inner, m.outer, m.origin, m.step, m.sink);
     (self as unknown as Worker).postMessage({ t: "far", id: m.id, ...out }, [out.pos.buffer, out.nor.buffer, out.col.buffer, out.blk.buffer, out.edg.buffer]);
   }
 };

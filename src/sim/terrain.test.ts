@@ -65,3 +65,19 @@ test("mined cells are empty, placed cells full, the rest follows the surface", (
   w.set(col, l + 1, ICE);
   expect(w.solidAt(col, p, l + 1.5)).toBe(true);
 });
+
+test("surface ground over a mined cell falls away instead of hanging in the air", () => {
+  const w = new World();
+  // A steep column: its surface spans more than one cell.
+  let col = -1;
+  for (let k = 0; k < 400 && col < 0; k++) {
+    const x = locate(fromSouthPole(k * 0.3, 50 + (k % 20)));
+    const f = column(x).fan;
+    if (Math.max(...f) - Math.min(...f) > 1.2 && Math.floor(Math.max(...f)) > Math.floor(Math.min(...f))) col = x;
+  }
+  expect(col).toBeGreaterThan(-1);
+  const f = column(col).fan, lo = Math.floor(Math.min(...f)), hi = Math.floor(Math.max(...f));
+  expect(w.fill(col, hi)).toBe(1);
+  w.set(col, lo, AIR);
+  for (let l = lo; l <= hi; l++) expect(w.fill(col, l)).toBe(0);
+});

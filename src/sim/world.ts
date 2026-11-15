@@ -27,6 +27,7 @@ export class World {
   }
 
   // Mined cells are empty, placed cells full, untouched ones hold ground below the surface.
+  // Deep untouched cells are full, so tunnels keep their roof.
   fill(col: number, layer: number): number {
     if (layer < 0) return FULL;
     if (layer >= LAYERS) return EMPTY;
@@ -34,7 +35,9 @@ export class World {
     if (e !== undefined) return e === AIR ? EMPTY : FULL;
     const c = column(col);
     if (layer >= c.s) return EMPTY;
-    return layer < Math.floor(Math.min(...c.fan)) ? FULL : GROUND;
+    if (layer < Math.floor(Math.min(...c.fan))) return FULL;
+    // Loose ground at the surface does not hang in the air: with the cell under it mined, it is gone.
+    return this.fill(col, layer - 1) === EMPTY ? EMPTY : GROUND;
   }
 
   // Top of what fills the cell at a direction, in layers: `layer` when nothing is there.

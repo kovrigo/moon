@@ -1,8 +1,12 @@
-// Three looks for the ground, switched with Ctrl+1, Ctrl+2, Ctrl+3 (test tool):
-// realistic grain and bumps, stylized low-poly, and black-and-white comic ink.
+// Looks for the ground, switched with Ctrl+1 to Ctrl+6 (test tool): realistic grain and bumps,
+// stylized low-poly, black-and-white comic ink, survey contour lines, colours painted by slope,
+// and pastel colours with ink outlines.
 import * as THREE from "three";
 
-export const STYLES = ["realistic", "stylized low-poly", "black-and-white comic"];
+export const STYLES = ["realistic", "stylized low-poly", "black-and-white comic", "survey: contour lines", "painted by slope and height", "pastel and ink"];
+// The looks drawn by a pass over the finished picture.
+export const INKED = [2, 5];
+const BOTTOM = 2030; // radius of layer 0, as in the grid
 export const styleUniform = { value: 0 };
 
 // Textures are drawn from noise in world space, so they need no texture files and no seams.
@@ -63,18 +67,40 @@ vec3 palette(float blk) {
 export function styleTerrain(sh: THREE.WebGLProgramParametersWithUniforms) {
   sh.uniforms.uStyle = styleUniform;
   sh.vertexShader = sh.vertexShader
-    .replace("#include <common>", "#include <common>\nattribute float block;\nvarying float vBlock;\nvarying vec3 vWorldT;")
-    .replace("#include <project_vertex>", "#include <project_vertex>\nvBlock = block;\nvWorldT = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+    .replace("#include <common>", "#include <common>\nattribute float block;\nvarying float vBlock;\nvarying vec3 vWorldT;\nvarying vec3 vNormW;")
+    .replace("#include <project_vertex>", "#include <project_vertex>\nvBlock = block;\nvWorldT = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvNormW = normalize(mat3(modelMatrix) * objectNormal);");
   sh.fragmentShader = sh.fragmentShader
-    .replace("#include <common>", `#include <common>\nuniform int uStyle;\nvarying float vBlock;\nvarying vec3 vWorldT;\n${NOISE}`)
+    .replace("#include <common>", `#include <common>\nuniform int uStyle;\nvarying float vBlock;\nvarying vec3 vWorldT;\nvarying vec3 vNormW;\n${NOISE}`)
     .replace(
       "#include <color_fragment>",
       `#include <color_fragment>
   float albedo = 1.0;
   float hgt = relief(vWorldT, vBlock, length(fwidth(vWorldT)), albedo);
   if (uStyle == 0) diffuseColor.rgb *= albedo;
-  else if (uStyle == 1) diffuseColor.rgb = palette(vBlock) * (0.9 + 0.2 * h01(ivec3(floor(vWorldT / 1.7))));`,
+  else if (uStyle == 1) diffuseColor.rgb = palette(vBlock) * (0.9 + 0.2 * h01(ivec3(floor(vWorldT / 1.7))));
+  // Height above sea level, for contour lines and height colours.
+  float elev = length(vWorldT) - ${BOTTOM + 200}.0;
+  float contour = 0.0;
+  if (uStyle == 3) {
+    // Thin lines every metre of height, bold ones every 5 m; they fade where they would crowd.
+    float w = fwidth(elev);
+    float d1 = abs(fract(elev + 0.5) - 0.5) / max(w, 1e-4);
+    float d5 = abs(fract(elev / 5.0 + 0.5) - 0.5) * 5.0 / max(w, 1e-4);
+    contour = max((1.0 - clamp(d1 - 0.3, 0.0, 1.0)) * clamp(1.5 - w * 4.0, 0.0, 1.0), 1.0 - clamp(d5 - 0.9, 0.0, 1.0));
+    diffuseColor.rgb = (vBlock > 3.5 ? vec3(0.62, 0.72, 0.8) : vec3(0.66)) * (1.0 - 0.55 * contour);
+  } else if (uStyle == 4) {
+    // Flat dust is warm and light, slopes turn grey, cliffs dark brown; low ground is cooler.
+    float slope = 1.0 - dot(normalize(vNormW), normalize(vWorldT));
+    vec3 dust = vBlock > 1.5 && vBlock < 2.5 ? vec3(0.5, 0.46, 0.42) : vec3(0.82, 0.75, 0.62);
+    vec3 c = mix(dust, vec3(0.56, 0.57, 0.62), smoothstep(0.04, 0.2, slope));
+    c = mix(c, vec3(0.34, 0.27, 0.24), smoothstep(0.3, 0.55, slope));
+    c *= mix(vec3(1.0), vec3(0.8, 0.88, 1.08), smoothstep(-5.0, -28.0, elev));
+    c *= mix(vec3(1.0), vec3(1.08, 1.0, 0.9), smoothstep(10.0, 45.0, elev));
+    if (vBlock > 3.5) c = vec3(0.7, 0.88, 1.0);
+    diffuseColor.rgb = c * (0.9 + 0.2 * vnoise(vWorldT * 0.07));
+  }`,
     )
+    .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\n  if (uStyle == 3) totalEmissiveRadiance += vec3(0.02, 0.16, 0.2) * contour;")
     .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\n  if (uStyle == 0) normal = bumped(-vViewPosition, normal, hgt, faceDirection);")
     .replace(
       "#include <opaque_fragment>",
@@ -84,6 +110,7 @@ export function styleTerrain(sh: THREE.WebGLProgramParametersWithUniforms) {
     float q = s < 0.015 ? 0.0 : exp2(floor(log2(s) * 1.4 + 0.5) / 1.4);
     outgoingLight = diffuseColor.rgb * q;
   }
+  if (uStyle == 4) outgoingLight += diffuseColor.rgb * 0.025; // a little light in the shadows
   #include <opaque_fragment>`,
     );
 }
@@ -96,12 +123,13 @@ export function comicPass(renderer: THREE.WebGLRenderer, far: number) {
   const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType });
   target.depthTexture = new THREE.DepthTexture(size.x, size.y, THREE.FloatType);
   const mat = new THREE.ShaderMaterial({
-    uniforms: { tColor: { value: target.texture }, tDepth: { value: target.depthTexture }, uPx: { value: new THREE.Vector2(1 / size.x, 1 / size.y) }, uLogFar: { value: Math.log2(far + 1) }, uScale: { value: renderer.getPixelRatio() } },
+    uniforms: { tColor: { value: target.texture }, tDepth: { value: target.depthTexture }, uPx: { value: new THREE.Vector2(1 / size.x, 1 / size.y) }, uLogFar: { value: Math.log2(far + 1) }, uScale: { value: renderer.getPixelRatio() }, uMode: { value: 0 } },
     vertexShader: "varying vec2 vUv;\nvoid main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }",
     fragmentShader: /* glsl */ `
       uniform sampler2D tColor, tDepth;
       uniform vec2 uPx;
       uniform float uLogFar, uScale;
+      uniform int uMode; // 0 black-and-white comic, 1 pastel and ink
       varying vec2 vUv;
       float dist(vec2 uv) { return exp2(texture2D(tDepth, uv).x * uLogFar) - 1.0; }
       float lum(vec2 uv) { return dot(texture2D(tColor, uv).rgb, vec3(0.2126, 0.7152, 0.0722)) * 1.1; }
@@ -129,8 +157,18 @@ export function comicPass(renderer: THREE.WebGLRenderer, far: number) {
           float dk = dist(vUv + o);
           e = max(e, abs(dk - d0) / min(dk, d0));
         }
-        if (e > 0.06 && d0 < 2000.0) ink = 0.0;
+        bool edge = e > 0.06 && d0 < 2000.0;
+        if (edge) ink = 0.0;
         gl_FragColor = vec4(vec3(ink), 1.0);
+        if (uMode == 1) {
+          // Four flat tones from cream to indigo, keeping a little of each surface's own hue.
+          vec3 col = texture2D(tColor, vUv).rgb * 1.1;
+          vec3 hue = clamp(col / max(l, 1e-4), 0.6, 1.5);
+          vec3 tone = l > 0.2 ? vec3(0.98, 0.94, 0.84) : l > 0.04 ? vec3(0.87, 0.67, 0.56) : l > 0.006 ? vec3(0.34, 0.33, 0.56) : vec3(0.11, 0.1, 0.25);
+          vec3 c = sky ? (l > 0.12 ? vec3(1.0, 0.97, 0.9) : vec3(0.0)) : tone * mix(vec3(1.0), hue, 0.35);
+          if (edge) c = vec3(0.04, 0.03, 0.09);
+          gl_FragColor = vec4(c, 1.0);
+        }
       }`,
     depthTest: false,
     depthWrite: false,
@@ -140,7 +178,8 @@ export function comicPass(renderer: THREE.WebGLRenderer, far: number) {
   scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat));
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   return {
-    render(world: THREE.Scene, camera: THREE.Camera) {
+    render(world: THREE.Scene, camera: THREE.Camera, mode: number) {
+      mat.uniforms.uMode.value = mode;
       const s = renderer.getDrawingBufferSize(new THREE.Vector2());
       if (s.x !== target.width || s.y !== target.height) {
         target.setSize(s.x, s.y);

@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { BOTTOM, FACE_CENTRES, N, R0, type V3, center, colId, corners, cross, decode, dot, isWall, lattice, locate, neighbors, norm } from "../sim/grid";
 import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_PATCH, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEAK, ROCK, SHIP, column, fromSouthPole, slopeIn, surfaceHeight } from "../sim/terrain";
 import { FULL, GROUND, World, key } from "../sim/world";
-import { STYLES, comicPass, styleTerrain, styleUniform } from "./styles";
+import { INKED, STYLES, comicPass, styleTerrain, styleUniform } from "./styles";
 
 const CHUNK = 16;
 const VIEW = Number(new URLSearchParams(location.hash.slice(1)).get("view")) || 170; // detailed terrain radius, metres
@@ -483,8 +483,8 @@ addEventListener("mousedown", (e) => {
 });
 addEventListener("mouseup", (e) => { if (e.button === 0) holding = false; });
 addEventListener("keydown", (e) => {
-  // Test tool: Ctrl+1..3 (or Alt+1..3) switch the look of the ground.
-  if ((e.ctrlKey || e.altKey) && ["Digit1", "Digit2", "Digit3"].includes(e.code)) {
+  // Test tool: Ctrl+1..6 (or Alt+1..6) switch the look of the ground.
+  if ((e.ctrlKey || e.altKey) && /^Digit[1-6]$/.test(e.code)) {
     e.preventDefault();
     setStyle(Number(e.code.slice(5)) - 1);
     return;
@@ -881,7 +881,7 @@ function hud(lit: boolean) {
 let comic: ReturnType<typeof comicPass> | null = null;
 function setStyle(v: number) {
   styleUniform.value = v;
-  if (v === 2 && !comic) comic = comicPass(renderer, camera.far);
+  if (INKED.includes(v) && !comic) comic = comicPass(renderer, camera.far);
   try { localStorage.setItem("moon-style", String(v)); } catch { /* storage blocked */ }
   toast = `Look: ${STYLES[v]}`;
   toastTime = 2;
@@ -890,7 +890,7 @@ function setStyle(v: number) {
   let v = 0;
   try { v = Number(localStorage.getItem("moon-style") ?? 0) || 0; } catch { /* storage blocked */ }
   if (view.has("style")) v = Number(view.get("style"));
-  setStyle(Math.min(2, Math.max(0, v)));
+  setStyle(Math.min(STYLES.length - 1, Math.max(0, v)));
   toastTime = 0;
 }
 
@@ -974,7 +974,7 @@ function frame(now: number) {
   if (chunkTimer <= 0) { chunkTimer = 0.4; updateChunks(up); }
   pump(up);
   hud(lit);
-  if (styleUniform.value === 2 && comic) comic.render(scene, camera);
+  if (INKED.includes(styleUniform.value) && comic) comic.render(scene, camera, styleUniform.value === 5 ? 1 : 0);
   else renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }

@@ -1,11 +1,11 @@
-// Looks for the ground, switched with Ctrl+1 to Ctrl+6 (test tool): realistic grain and bumps,
+// Looks for the ground, switched with Ctrl+1 to Ctrl+7 (test tool): realistic grain and bumps,
 // stylized low-poly, black-and-white comic ink, survey contour lines, colours painted by slope,
-// and pastel colours with ink outlines.
+// pastel colours with ink outlines, and the same with smooth ground and drawn hexagon borders.
 import * as THREE from "three";
 
-export const STYLES = ["realistic", "stylized low-poly", "black-and-white comic", "survey: contour lines", "painted by slope and height", "pastel and ink"];
+export const STYLES = ["realistic", "stylized low-poly", "black-and-white comic", "survey: contour lines", "painted by slope and height", "pastel and ink", "pastel and ink, smooth"];
 // The looks drawn by a pass over the finished picture.
-export const INKED = [2, 5];
+export const INKED = [2, 5, 6];
 const BOTTOM = 2030; // radius of layer 0, as in the grid
 export const styleUniform = { value: 0 };
 
@@ -67,41 +67,66 @@ vec3 palette(float blk) {
 export function styleTerrain(sh: THREE.WebGLProgramParametersWithUniforms) {
   sh.uniforms.uStyle = styleUniform;
   sh.vertexShader = sh.vertexShader
-    .replace("#include <common>", "#include <common>\nattribute float block;\nvarying float vBlock;\nvarying vec3 vWorldT;\nvarying vec3 vNormW;")
-    .replace("#include <project_vertex>", "#include <project_vertex>\nvBlock = block;\nvWorldT = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvNormW = normalize(mat3(modelMatrix) * objectNormal);");
+    .replace("#include <common>", "#include <common>\nattribute float block;\nattribute vec3 edge;\nvarying vec3 vEdge;\nvarying float vBlock;\nvarying vec3 vWorldT;\nvarying vec3 vNormW;")
+    .replace("#include <project_vertex>", "#include <project_vertex>\nvBlock = block;\nvEdge = edge;\nvWorldT = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvNormW = normalize(mat3(modelMatrix) * objectNormal);");
   sh.fragmentShader = sh.fragmentShader
-    .replace("#include <common>", `#include <common>\nuniform int uStyle;\nvarying float vBlock;\nvarying vec3 vWorldT;\nvarying vec3 vNormW;\n${NOISE}`)
+    .replace("#include <common>", `#include <common>\nuniform int uStyle;\nvarying vec3 vEdge;\nvarying float vBlock;\nvarying vec3 vWorldT;\nvarying vec3 vNormW;\n${NOISE}`)
     .replace(
       "#include <color_fragment>",
       `#include <color_fragment>
   float albedo = 1.0;
-  float hgt = relief(vWorldT, vBlock, length(fwidth(vWorldT)), albedo);
+  float blk = mod(vBlock, 16.0); // 16 and up: the cut faces of mined or placed cells
+  bool natural = vBlock < 15.5;
+  float hgt = relief(vWorldT, blk, length(fwidth(vWorldT)), albedo);
   if (uStyle == 0) diffuseColor.rgb *= albedo;
-  else if (uStyle == 1) diffuseColor.rgb = palette(vBlock) * (0.9 + 0.2 * h01(ivec3(floor(vWorldT / 1.7))));
+  else if (uStyle == 1) diffuseColor.rgb = palette(blk) * (0.9 + 0.2 * h01(ivec3(floor(vWorldT / 1.7))));
   // Height above sea level, for contour lines and height colours.
   float elev = length(vWorldT) - ${BOTTOM + 200}.0;
   float contour = 0.0;
   if (uStyle == 3) {
+    // Lines only on natural ground: a flat cut lies exactly on a line and would glow all over.
     // Thin lines every metre of height, bold ones every 5 m; they fade where they would crowd.
     float w = fwidth(elev);
     float d1 = abs(fract(elev + 0.5) - 0.5) / max(w, 1e-4);
     float d5 = abs(fract(elev / 5.0 + 0.5) - 0.5) * 5.0 / max(w, 1e-4);
-    contour = max((1.0 - clamp(d1 - 0.3, 0.0, 1.0)) * clamp(1.5 - w * 4.0, 0.0, 1.0), 1.0 - clamp(d5 - 0.9, 0.0, 1.0));
-    diffuseColor.rgb = (vBlock > 3.5 ? vec3(0.62, 0.72, 0.8) : vec3(0.66)) * (1.0 - 0.55 * contour);
+    if (natural) contour = max((1.0 - clamp(d1 - 0.3, 0.0, 1.0)) * clamp(1.5 - w * 4.0, 0.0, 1.0), 1.0 - clamp(d5 - 0.9, 0.0, 1.0));
+    diffuseColor.rgb = blk > 3.5 ? vec3(0.62, 0.72, 0.8) : vec3(0.66);
   } else if (uStyle == 4) {
     // Flat dust is warm and light, slopes turn grey, cliffs dark brown; low ground is cooler.
     float slope = 1.0 - dot(normalize(vNormW), normalize(vWorldT));
-    vec3 dust = vBlock > 1.5 && vBlock < 2.5 ? vec3(0.5, 0.46, 0.42) : vec3(0.82, 0.75, 0.62);
+    vec3 dust = blk > 1.5 && blk < 2.5 ? vec3(0.5, 0.46, 0.42) : vec3(0.82, 0.75, 0.62);
     vec3 c = mix(dust, vec3(0.56, 0.57, 0.62), smoothstep(0.04, 0.2, slope));
     c = mix(c, vec3(0.34, 0.27, 0.24), smoothstep(0.3, 0.55, slope));
     c *= mix(vec3(1.0), vec3(0.8, 0.88, 1.08), smoothstep(-5.0, -28.0, elev));
     c *= mix(vec3(1.0), vec3(1.08, 1.0, 0.9), smoothstep(10.0, 45.0, elev));
-    if (vBlock > 3.5) c = vec3(0.7, 0.88, 1.0);
+    if (blk > 3.5) c = vec3(0.7, 0.88, 1.0);
     diffuseColor.rgb = c * (0.9 + 0.2 * vnoise(vWorldT * 0.07));
   }`,
     )
-    .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\n  if (uStyle == 3) totalEmissiveRadiance += vec3(0.02, 0.16, 0.2) * contour;")
-    .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\n  if (uStyle == 0) normal = bumped(-vViewPosition, normal, hgt, faceDirection);")
+    .replace(
+      "#include <lights_fragment_begin>",
+      `#include <lights_fragment_begin>
+  // How much sun reaches this point: the contour lines show only where it does not.
+  float sunLit = 0.0;
+  #if NUM_DIR_LIGHTS > 0
+  {
+    IncidentLight sunInc;
+    getDirectionalLightInfo(directionalLights[0], sunInc);
+    float sh = 1.0;
+    #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+    DirectionalLightShadow sunSh = directionalLightShadows[0];
+    sh = getShadow(directionalShadowMap[0], sunSh.shadowMapSize, sunSh.shadowIntensity, sunSh.shadowBias, sunSh.shadowRadius, vDirectionalShadowCoord[0]);
+    #endif
+    sunLit = sh * saturate(dot(geometryNormal, sunInc.direction));
+  }
+  #endif`,
+    )
+    .replace(
+      "#include <normal_fragment_maps>",
+      `#include <normal_fragment_maps>
+  if (uStyle == 0) normal = bumped(-vViewPosition, normal, hgt, faceDirection);
+  if (uStyle == 1 || uStyle == 5) normal = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))); // facets`,
+    )
     .replace(
       "#include <opaque_fragment>",
       `if (uStyle == 1) {
@@ -111,6 +136,16 @@ export function styleTerrain(sh: THREE.WebGLProgramParametersWithUniforms) {
     outgoingLight = diffuseColor.rgb * q;
   }
   if (uStyle == 4) outgoingLight += diffuseColor.rgb * 0.025; // a little light in the shadows
+  if (uStyle == 3) outgoingLight += vec3(0.02, 0.16, 0.2) * contour * (1.0 - smoothstep(0.0, 0.08, sunLit));
+  if (uStyle == 6 && !natural) {
+    // The hexagon borders of mined and placed cells: a thin line, one tone darker on lit
+    // faces and one tone lighter in shadow, so it shows in every tone of the ink pass.
+    float de = min(vEdge.x, min(vEdge.y, vEdge.z));
+    float line = (1.0 - smoothstep(0.0, 1.4 * fwidth(de), de)) * clamp(2.0 - length(vViewPosition) / 60.0, 0.0, 1.0);
+    float lo = dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722)) * 1.1;
+    vec3 marked = lo > 0.2 ? outgoingLight * 0.4 : lo > 0.04 ? outgoingLight * 0.12 : lo > 0.006 ? outgoingLight * 0.1 : outgoingLight + vec3(0.012);
+    outgoingLight = mix(outgoingLight, marked, line);
+  }
   #include <opaque_fragment>`,
     );
 }

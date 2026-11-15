@@ -50,7 +50,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuff
 renderer.setPixelRatio(Math.min(2, devicePixelRatio));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap; // soft edges keep shadow outlines smooth
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.1;
 document.body.appendChild(renderer.domElement);
@@ -152,7 +152,8 @@ const workers: Worker[] = [];
 const busy: number[] = [];
 const WORKERS = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
 for (let w = 0; w < WORKERS; w++) {
-  const worker = new Worker("dist/mesher.worker.js", { type: "module" });
+  // The single-file build hands over the worker's code as a blob URL.
+  const worker = new Worker((globalThis as { MOON_WORKER_URL?: string }).MOON_WORKER_URL ?? "dist/mesher.worker.js", { type: "module" });
   worker.onmessage = (e) => onMeshed(w, e.data);
   workers.push(worker);
   busy.push(0);
@@ -200,7 +201,7 @@ function pump(here: V3) {
 let farMesh: THREE.Mesh | undefined;
 let farAt: V3 | null = null;
 let farPending = false;
-function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Float32Array; nor: Float32Array; col: Float32Array; blk: Float32Array }) {
+function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Float32Array; nor: Float32Array; col: Float32Array; blk: Float32Array; edg: Float32Array }) {
   busy[w]--;
   if (m.t === "far") {
     farPending = false;
@@ -223,12 +224,13 @@ function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Floa
   c.mesh.castShadow = c.mesh.receiveShadow = true;
   scene.add(c.mesh);
 }
-function geometry(m: { pos: Float32Array; nor: Float32Array; col: Float32Array; blk: Float32Array }) {
+function geometry(m: { pos: Float32Array; nor: Float32Array; col: Float32Array; blk: Float32Array; edg: Float32Array }) {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(m.pos, 3));
   g.setAttribute("normal", new THREE.BufferAttribute(m.nor, 3));
   g.setAttribute("color", new THREE.BufferAttribute(m.col, 3));
   g.setAttribute("block", new THREE.BufferAttribute(m.blk, 1));
+  g.setAttribute("edge", new THREE.BufferAttribute(m.edg, 3));
   g.computeBoundingSphere();
   return g;
 }
@@ -483,8 +485,8 @@ addEventListener("mousedown", (e) => {
 });
 addEventListener("mouseup", (e) => { if (e.button === 0) holding = false; });
 addEventListener("keydown", (e) => {
-  // Test tool: Ctrl+1..6 (or Alt+1..6) switch the look of the ground.
-  if ((e.ctrlKey || e.altKey) && /^Digit[1-6]$/.test(e.code)) {
+  // Test tool: Ctrl+1..7 (or Alt+1..7) switch the look of the ground.
+  if ((e.ctrlKey || e.altKey) && /^Digit[1-7]$/.test(e.code)) {
     e.preventDefault();
     setStyle(Number(e.code.slice(5)) - 1);
     return;
@@ -974,7 +976,7 @@ function frame(now: number) {
   if (chunkTimer <= 0) { chunkTimer = 0.4; updateChunks(up); }
   pump(up);
   hud(lit);
-  if (INKED.includes(styleUniform.value) && comic) comic.render(scene, camera, styleUniform.value === 5 ? 1 : 0);
+  if (INKED.includes(styleUniform.value) && comic) comic.render(scene, camera, styleUniform.value >= 5 ? 1 : 0);
   else renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }

@@ -1,7 +1,7 @@
 // Builds chunk meshes off the main thread. Holds its own copy of the edits.
 import { BOTTOM, FACE_CENTRES, LAYERS, N, R0, SEA, type V3, canonical, center, colId, corners, cross, dot, lattice, neighbors, norm } from "../sim/grid";
-import { AIR, BLOCK_COLORS, DARK_REGOLITH, LIGHT_REGOLITH, column, columnAt, height } from "../sim/terrain";
-import { World } from "../sim/world";
+import { BLOCK_COLORS, DARK_REGOLITH, LIGHT_REGOLITH, column, columnAt, height } from "../sim/terrain";
+import { EMPTY, FULL, GROUND, World } from "../sim/world";
 
 export const CHUNK = 16;
 const world = new World();
@@ -35,6 +35,37 @@ function tint(block: number, col: number, layer: number): V3 {
   return [base[0] * v, base[1] * v, base[2] * v];
 }
 
+type Pt = { d: V3; h: number };
+const lerpPt = (a: Pt, b: Pt, t: number): Pt => ({ d: [a.d[0] + (b.d[0] - a.d[0]) * t, a.d[1] + (b.d[1] - a.d[1]) * t, a.d[2] + (b.d[2] - a.d[2]) * t], h: a.h + (b.h - a.h) * t });
+
+// Keep the part of a polygon with height above (or below) a level.
+function clip(poly: Pt[], level: number, above: boolean): Pt[] {
+  const out: Pt[] = [];
+  const inside = (p: Pt) => (above ? p.h >= level : p.h <= level);
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const ia = inside(a), ib = inside(b);
+    if (ia) out.push(a);
+    if (ia !== ib) out.push(lerpPt(a, b, (level - a.h) / (b.h - a.h)));
+  }
+  return out;
+}
+
+// Emit a convex polygon facing `want`, at each point's own height or at a fixed one.
+function emit(b: Buf, poly: Pt[], want: V3, rgb: V3, at_?: number) {
+  if (poly.length < 3) return;
+  const pos = poly.map((p) => at(norm(p.d), BOTTOM + (at_ ?? p.h)));
+  for (let i = 1; i + 1 < pos.length; i++) {
+    const p0 = pos[0], p1 = pos[i], p2 = pos[i + 1];
+    const cr = cross(sub(p1, p0), sub(p2, p0));
+    const area = Math.hypot(cr[0], cr[1], cr[2]);
+    if (area < 1e-7) continue;
+    let n: V3 = [cr[0] / area, cr[1] / area, cr[2] / area];
+    if (dot(n, want) < 0) { n = [-n[0], -n[1], -n[2]]; b.tri(p0, p2, p1, n, rgb); }
+    else b.tri(p0, p1, p2, n, rgb);
+  }
+}
+
 function meshChunk(f: number, ci: number, cj: number, origin: V3) {
   const b = new Buf(origin);
   for (let i = ci * CHUNK; i < (ci + 1) * CHUNK; i++)
@@ -44,57 +75,73 @@ function meshChunk(f: number, ci: number, cj: number, origin: V3) {
       const col = colId(f, i, j);
       if (canonical(f, i, j, k) !== col) continue;
       const nb = neighbors(col);
-      const cs = corners(col);
       const c = center(col);
-      let lo = column(col).s, hi = lo;
+      const cc = column(col);
+      const n = nb.length;
+      const K = (m: number): V3 => [cc.dirs[3 * (m + 1)], cc.dirs[3 * (m + 1) + 1], cc.dirs[3 * (m + 1) + 2]];
+      const H = (m: number) => cc.fan[m + 1];
+      // The fan: triangles from the centre to each pair of corners.
+      const tris: Pt[][] = [];
+      for (let m = 0; m < n; m++) tris.push([{ d: c, h: cc.fan[0] }, { d: K(m), h: H(m) }, { d: K((m + 1) % n), h: H((m + 1) % n) }]);
+      let lo = Infinity, hi = -Infinity;
       for (const x of [col, ...nb]) {
-        const s = column(x).s;
-        lo = Math.min(lo, s);
-        hi = Math.max(hi, s);
+        const xc = column(x);
+        lo = Math.min(lo, Math.floor(Math.min(...xc.fan)));
+        hi = Math.max(hi, xc.s);
         const sp = world.span.get(x);
         if (sp) { lo = Math.min(lo, sp[0]); hi = Math.max(hi, sp[1] + 1); }
       }
       lo = Math.max(0, lo - 1);
-      hi = Math.min(LAYERS, hi + 1);
-      for (let l = lo; l < hi; l++) {
-        const block = world.get(col, l);
-        if (block === AIR) continue;
-        const rgb = tint(block, col, l);
-        const r0 = BOTTOM + l, r1 = r0 + 1;
-        const n = cs.length;
-        if (world.get(col, l + 1) === AIR) {
-          const m0 = at(c, r1);
-          for (let m = 0; m < n; m++) {
-            const a = at(cs[m], r1), d = at(cs[(m + 1) % n], r1);
-            b.tri(m0, a, d, faceNormal(m0, a, d), rgb);
-          }
-        }
-        if (l > 0 && world.get(col, l - 1) === AIR) {
-          const m0 = at(c, r0);
-          for (let m = 0; m < n; m++) {
-            const a = at(cs[m], r0), d = at(cs[(m + 1) % n], r0);
-            b.tri(m0, d, a, faceNormal(m0, d, a), rgb);
-          }
-        }
+      hi = Math.min(LAYERS - 1, hi + 1);
+      const down: V3 = [-c[0], -c[1], -c[2]];
+      for (let l = lo - 1; l < hi; l++) {
+        const fl = world.fill(col, l), fu = world.fill(col, l + 1);
+        const rgbL = tint(world.get(col, l), col, l), rgbU = tint(world.get(col, l + 1), col, l + 1);
+        // The smooth surface inside this cell.
+        // No per-cell tint on it: that would draw contour lines.
+        if (l >= lo && fl === GROUND) for (const t of tris) emit(b, clip(clip(t, l, true), l + 1, false), c, BLOCK_COLORS[world.get(col, l)]);
+        // The flat boundary between this cell and the one above.
+        const L = l + 1;
+        const region = (above: boolean) => tris.map((t) => clip(t, L, above));
+        const whole = [hexagon(K, n)];
+        const face =
+          fl === FULL && fu === EMPTY ? { polys: whole, want: c, rgb: rgbL } :
+          fl === FULL && fu === GROUND ? { polys: region(false), want: c, rgb: rgbL } :
+          fl === GROUND && fu === EMPTY ? { polys: region(true), want: c, rgb: rgbL } :
+          fl === GROUND && fu === FULL ? { polys: region(false), want: down, rgb: rgbU } :
+          fl === EMPTY && fu === FULL ? { polys: whole, want: down, rgb: rgbU } :
+          fl === EMPTY && fu === GROUND ? { polys: region(true), want: down, rgb: rgbU } : null;
+        if (face) for (const p of face.polys) emit(b, p, face.want, face.rgb, L);
+        if (l < lo || fl === EMPTY) continue;
+        // Sides toward each neighbour, where this cell holds more than the neighbour's cell.
         for (let m = 0; m < n; m++) {
-          if (world.get(nb[m], l) !== AIR) continue;
-          const e0 = cs[(m + n - 1) % n], e1 = cs[m];
-          const a = at(e0, r0), d = at(e1, r0), u = at(e1, r1), w = at(e0, r1);
-          let nn = faceNormal(a, d, u);
-          const out = sub(center(nb[m]), c);
-          if (dot(nn, out) < 0) {
-            nn = [-nn[0], -nn[1], -nn[2]];
-            b.tri(a, u, d, nn, rgb);
-            b.tri(a, w, u, nn, rgb);
-          } else {
-            b.tri(a, d, u, nn, rgb);
-            b.tri(a, u, w, nn, rgb);
+          const fx = world.fill(nb[m], l);
+          if (fx === FULL || (fl === GROUND && fx === GROUND)) continue;
+          const m0 = (m + n - 1) % n;
+          const A: Pt = { d: K(m0), h: H(m0) }, B: Pt = { d: K(m), h: H(m) };
+          const clampH = (h: number) => Math.min(l + 1, Math.max(l, h));
+          const own = (t: number) => (fl === FULL ? l + 1 : clampH(A.h + (B.h - A.h) * t));
+          const other = (t: number) => (fx === EMPTY ? l : clampH(A.h + (B.h - A.h) * t));
+          const ts = [0, 1];
+          for (const lv of [l, l + 1]) {
+            const t = (lv - A.h) / (B.h - A.h);
+            if (t > 0 && t < 1) ts.push(t);
+          }
+          ts.sort((x, y) => x - y);
+          const outDir = sub(center(nb[m]), c);
+          for (let q = 0; q + 1 < ts.length; q++) {
+            const ta = ts[q], tb = ts[q + 1];
+            if (own(ta) - other(ta) < 1e-6 && own(tb) - other(tb) < 1e-6) continue;
+            const da = lerpPt(A, B, ta).d, db = lerpPt(A, B, tb).d;
+            emit(b, [{ d: da, h: other(ta) }, { d: db, h: other(tb) }, { d: db, h: own(tb) }, { d: da, h: own(ta) }], outDir, rgbL);
           }
         }
       }
     }
   return b.out();
 }
+
+const hexagon = (K: (m: number) => V3, n: number): Pt[] => Array.from({ length: n }, (_, m) => ({ d: K(m), h: 0 }));
 
 // Coarse terrain beyond the detailed chunks, so the view reaches the horizon.
 const FAR_STEP = 11; // divides N exactly, so faces meet without gaps
@@ -109,7 +156,7 @@ function meshFar(here: V3, inner: number, outer: number, origin: V3) {
       let v = cache.get(kk);
       if (!v) {
         const p = lattice(f, i, j, N - i - j);
-        const r = BOTTOM + SEA + Math.floor(height(p)) - 0.6;
+        const r = BOTTOM + SEA + height(p) - 0.3;
         const rgb = BLOCK_COLORS[columnAt(p).dark ? DARK_REGOLITH : LIGHT_REGOLITH];
         v = [at(p, r), rgb];
         cache.set(kk, v);

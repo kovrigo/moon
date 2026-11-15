@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { BOTTOM, type V3, locate } from "./grid";
-import { AIR, ICE, PEAK, SHIP, column, fromSouthPole, terrainBlock } from "./terrain";
+import { BOTTOM, type V3, center, locate, neighbors, norm } from "./grid";
+import { AIR, ICE, PEAK, SHIP, column, fromSouthPole, surfaceIn, terrainBlock } from "./terrain";
 import { World } from "./world";
 
 const world = new World();
@@ -39,4 +39,29 @@ test("edits override terrain", () => {
   expect(world.get(col, s - 1)).toBe(AIR);
   world.set(col, s - 1, ICE);
   expect(world.get(col, s - 1)).toBe(ICE);
+});
+
+test("natural ground is smooth: neighbours meet without steps", () => {
+  for (let k = 0; k < 300; k++) {
+    const col = locate(fromSouthPole(k * 0.71, 5 + k));
+    const c = column(col), nb = neighbors(col), n = nb.length;
+    for (let m = 0; m < n; m++) {
+      // A point on the side shared with neighbour m, seen from both columns.
+      const m0 = (m + n - 1) % n, d = c.dirs;
+      const a: V3 = [d[3 * (m0 + 1)], d[3 * (m0 + 1) + 1], d[3 * (m0 + 1) + 2]], b: V3 = [d[3 * (m + 1)], d[3 * (m + 1) + 1], d[3 * (m + 1) + 2]];
+      const p = norm([a[0] * 0.3 + b[0] * 0.7, a[1] * 0.3 + b[1] * 0.7, a[2] * 0.3 + b[2] * 0.7]);
+      expect(Math.abs(surfaceIn(c, p) - surfaceIn(column(nb[m]), p))).toBeLessThan(1e-6);
+    }
+  }
+});
+
+test("mined cells are empty, placed cells full, the rest follows the surface", () => {
+  const w = new World();
+  const col = locate(fromSouthPole(1, 120)), c = column(col), p = center(col);
+  const l = Math.floor(c.fan[0]);
+  expect(w.fillTop(col, l, p)).toBeCloseTo(c.fan[0], 6);
+  w.set(col, l, AIR);
+  expect(w.fillTop(col, l, p)).toBe(l);
+  w.set(col, l + 1, ICE);
+  expect(w.solidAt(col, p, l + 1.5)).toBe(true);
 });

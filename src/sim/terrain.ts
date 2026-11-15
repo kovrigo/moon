@@ -1,5 +1,5 @@
 // Terrain generated from the seed: untouched cells are never stored.
-import { BOTTOM, LAYERS, R0, SEA, type V3, center, dot, norm } from "./grid";
+import { BOTTOM, LAYERS, R0, SEA, type V3, center, cross, dot, neighbors, norm } from "./grid";
 
 export const AIR = 0, LIGHT_REGOLITH = 1, DARK_REGOLITH = 2, ROCK = 3, ICE = 4;
 export const BLOCK_NAMES = ["Air", "Light regolith", "Dark regolith", "Rock", "Ice"];
@@ -86,21 +86,29 @@ export function height(p: V3): number {
   return flat > 0 ? h + (SHIP_FLOOR + 0.5 - h) * flat : h;
 }
 
+// Natural ground is a smooth surface, not stacked blocks. Each column's surface is a fan of six
+// (five round a pentagon) flat triangles from the column centre to its corners. Neighbours share
+// the corner heights, so the surface has no steps. Only mined or placed cells show hexagon sides.
 export interface Column {
-  s: number; // first air layer
+  s: number; // first layer with no ground at all
+  sc: number; // first layer above the surface at the centre: depth for block kinds counts from here
   rego: number; // regolith depth in layers
   dark: boolean;
   iceTop: boolean;
   iceBelow: boolean;
+  fan: Float64Array; // surface height in layers: centre, then each corner
+  dirs: Float64Array; // centre, then corner directions, 3 numbers each
 }
 
-export function columnAt(p: V3): Column {
+// Surface height in layers (fractional) for a unit direction.
+export const surfaceHeight = (p: V3) => SEA + height(p);
+
+export function columnAt(p: V3): Omit<Column, "fan" | "dirs" | "s" | "sc"> & { h: number } {
   const q: V3 = [p[0] * R0, p[1] * R0, p[2] * R0];
-  const s = Math.min(LAYERS - 5, Math.max(5, SEA + Math.floor(height(p))));
   const mare = noise(q[0] / 500, q[1] / 500, q[2] / 500, 9) + 0.9 * Math.exp(-((arc(p, DARK_PATCH) / 55) ** 2));
   const inCrater = arc(p, SOUTH) / CRATER_RADIUS;
   return {
-    s,
+    h: surfaceHeight(p),
     rego: 2 + Math.floor(2 * (noise(q[0] / 30, q[1] / 30, q[2] / 30, 5) + 1)),
     dark: mare > 0.5,
     iceTop: inCrater < 0.8 && arc(p, SHIP) > 10 && noise(q[0] / 9, q[1] / 9, q[2] / 9, 3) > 0.1,
@@ -108,20 +116,102 @@ export function columnAt(p: V3): Column {
   };
 }
 
+// Corner heights, shared by the three columns that meet there, so they match exactly.
+const cornerCache = new Map<string, number>();
+function cornerHeight(a: number, b: number, c: number, p: V3): number {
+  const k = a < b ? (b < c ? `${a},${b},${c}` : a < c ? `${a},${c},${b}` : `${c},${a},${b}`) : a < c ? `${b},${a},${c}` : b < c ? `${b},${c},${a}` : `${c},${b},${a}`;
+  let h = cornerCache.get(k);
+  if (h === undefined) {
+    if (cornerCache.size > 400000) cornerCache.clear();
+    h = surfaceHeight(p);
+    cornerCache.set(k, h);
+  }
+  return h;
+}
+
 const cache = new Map<number, Column>();
 export function column(col: number): Column {
   let c = cache.get(col);
   if (!c) {
-    if (cache.size > 300000) cache.clear();
-    c = columnAt(center(col));
+    if (cache.size > 150000) cache.clear();
+    const ctr = center(col);
+    const base = columnAt(ctr);
+    const nb = neighbors(col);
+    const n = nb.length;
+    const fan = new Float64Array(n + 1), dirs = new Float64Array(3 * (n + 1));
+    fan[0] = base.h;
+    dirs.set(ctr, 0);
+    let max = base.h;
+    for (let m = 0; m < n; m++) {
+      const a = center(nb[m]), b = center(nb[(m + 1) % n]);
+      const k = norm([ctr[0] + a[0] + b[0], ctr[1] + a[1] + b[1], ctr[2] + a[2] + b[2]]);
+      dirs.set(k, 3 * (m + 1));
+      fan[m + 1] = cornerHeight(col, nb[m], nb[(m + 1) % n], k);
+      max = Math.max(max, fan[m + 1]);
+    }
+    const clampL = (l: number) => Math.min(LAYERS - 5, Math.max(5, l));
+    const { h: _, ...rest } = base;
+    c = { ...rest, s: clampL(Math.floor(max) + 1), sc: clampL(Math.floor(base.h) + 1), fan, dirs };
     cache.set(col, c);
   }
   return c;
 }
 
+// Where a direction falls in a column's fan: triangle m (centre, corner m, corner m+1) and its
+// barycentric weights. Points just outside the hexagon extend the nearest triangle.
+export function fanSpot(c: Column, p: V3): { m: number; w0: number; w1: number; w2: number } {
+  const d = c.dirs, n = c.fan.length - 1;
+  const cx = d[0], cy = d[1], cz = d[2];
+  // A plane basis at the centre.
+  const k0: V3 = [d[3] - cx, d[4] - cy, d[5] - cz];
+  const e1 = norm(k0), e2 = cross([cx, cy, cz], e1);
+  const px = (p[0] - cx) * e1[0] + (p[1] - cy) * e1[1] + (p[2] - cz) * e1[2];
+  const py = (p[0] - cx) * e2[0] + (p[1] - cy) * e2[1] + (p[2] - cz) * e2[2];
+  let best = { m: 0, w0: 1, w1: 0, w2: 0 }, bestMin = -Infinity;
+  for (let m = 0; m < n; m++) {
+    const i = 3 * (m + 1), j = 3 * (((m + 1) % n) + 1);
+    const ax = (d[i] - cx) * e1[0] + (d[i + 1] - cy) * e1[1] + (d[i + 2] - cz) * e1[2];
+    const ay = (d[i] - cx) * e2[0] + (d[i + 1] - cy) * e2[1] + (d[i + 2] - cz) * e2[2];
+    const bx = (d[j] - cx) * e1[0] + (d[j + 1] - cy) * e1[1] + (d[j + 2] - cz) * e1[2];
+    const by = (d[j] - cx) * e2[0] + (d[j + 1] - cy) * e2[1] + (d[j + 2] - cz) * e2[2];
+    const det = ax * by - ay * bx;
+    const w1 = (px * by - py * bx) / det, w2 = (ax * py - ay * px) / det, w0 = 1 - w1 - w2;
+    const mn = Math.min(w0, w1, w2);
+    if (mn > bestMin) { bestMin = mn; best = { m, w0, w1, w2 }; }
+    if (mn >= 0) break;
+  }
+  return best;
+}
+
+// Natural surface height (layers) at a direction inside the column.
+export function surfaceIn(c: Column, p: V3): number {
+  const { m, w0, w1, w2 } = fanSpot(c, p);
+  const n = c.fan.length - 1;
+  return w0 * c.fan[0] + w1 * c.fan[m + 1] + w2 * c.fan[((m + 1) % n) + 1];
+}
+
+// Steepness of the natural surface at a direction: rise per metre, and the downhill direction.
+export function slopeIn(c: Column, p: V3): { grade: number; down: V3 } {
+  const { m } = fanSpot(c, p);
+  const n = c.fan.length - 1, d = c.dirs;
+  const P = (i: number): V3 => [d[3 * i] * R0, d[3 * i + 1] * R0, d[3 * i + 2] * R0];
+  const A = P(0), B = P(m + 1), C = P(((m + 1) % n) + 1);
+  const ha = c.fan[0], hb = c.fan[m + 1], hc = c.fan[((m + 1) % n) + 1];
+  // Gradient of the height over the triangle's plane.
+  const u: V3 = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], v: V3 = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+  const nrm = cross(u, v);
+  const nn = dot(nrm, nrm);
+  const du = hb - ha, dv = hc - ha;
+  // g = (du * (v x n) + dv * (n x u)) / |n|^2
+  const vn = cross(v, nrm), nu = cross(nrm, u);
+  const g: V3 = [(du * vn[0] + dv * nu[0]) / nn, (du * vn[1] + dv * nu[1]) / nn, (du * vn[2] + dv * nu[2]) / nn];
+  const grade = Math.hypot(g[0], g[1], g[2]);
+  return { grade, down: grade > 1e-9 ? [-g[0] / grade, -g[1] / grade, -g[2] / grade] : [0, 0, 0] };
+}
+
 export function terrainBlock(c: Column, l: number): number {
   if (l >= c.s) return AIR;
-  const d = c.s - 1 - l;
+  const d = Math.max(0, c.sc - 1 - l);
   if (c.iceTop && d === 0) return ICE;
   if (c.iceBelow && d >= 1 && d <= 2) return ICE;
   if (d < c.rego) return c.dark ? DARK_REGOLITH : LIGHT_REGOLITH;

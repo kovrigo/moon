@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { BOTTOM, FACE_CENTRES, N, R0, type V3, center, colId, corners, cross, decode, dot, isWall, lattice, locate, neighbors, norm } from "../sim/grid";
-import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_PATCH, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEAK, ROCK, SHIP, column, fromSouthPole } from "../sim/terrain";
-import { World, key } from "../sim/world";
+import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_PATCH, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEAK, ROCK, SHIP, column, fromSouthPole, slopeIn, surfaceHeight } from "../sim/terrain";
+import { FULL, GROUND, World, key } from "../sim/world";
 
 const CHUNK = 16;
 const VIEW = Number(new URLSearchParams(location.hash.slice(1)).get("view")) || 170; // detailed terrain radius, metres
@@ -19,16 +19,19 @@ const REACH = 5;
 const COLLECT_TIME = 2;
 const EARTH: V3 = norm([1, 0, -0.03]);
 const SLOTS = [LIGHT_REGOLITH, DARK_REGOLITH, ROCK, ICE, 0, 0, 0, 0, 0];
-const SAVE_KEY = "moon-step1-v2"; // v2: the lower, wider peak
+const SAVE_KEY = "moon-step1-v3"; // v3: smooth ground
 // Flashlight modes: reach is where the beam is still clearly visible on a wall facing you.
 // Light falls off gentler than the inverse square so that both the near ground and a wall
 // 1 km away fit on screen, as an eye adapted to the dark would see them.
 const FLASH_DECAY = 0.6, FLASH_FAR = 0.2;
+// Shift+F: lamp power. Full is half the first version's power; reach shrinks with it.
+const POWER = [{ name: "full", k: 0.5 }, { name: "low", k: 0.2 }, { name: "very low", k: 0.05 }];
+const reachOf = (mode: { reach: number }, k: number) => mode.reach * k ** (1 / FLASH_DECAY);
 const FLASH = [
   { name: "off", angle: 0.42, penumbra: 0.35, reach: 0 },
-  { name: "narrow, 1 km", angle: 0.42, penumbra: 0.35, reach: 1000 },
-  { name: "wide, 600 m", angle: 0.65, penumbra: 0.5, reach: 600 },
-  { name: "widest, 400 m", angle: 0.95, penumbra: 0.6, reach: 400 },
+  { name: "narrow", angle: 0.42, penumbra: 0.35, reach: 1000 },
+  { name: "wide", angle: 0.65, penumbra: 0.5, reach: 600 },
+  { name: "widest", angle: 0.95, penumbra: 0.6, reach: 400 },
 ];
 
 const add = (a: V3, b: V3, s = 1): V3 => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s];
@@ -66,7 +69,7 @@ sun.shadow.mapSize.set(4096, 4096);
 Object.assign(sun.shadow.camera, { left: -230, right: 230, top: 230, bottom: -230, near: 50, far: 1800 });
 sun.shadow.camera.updateProjectionMatrix();
 sun.shadow.bias = -0.0001;
-sun.shadow.normalBias = 0.05;
+sun.shadow.normalBias = 0.25; // smooth slopes at a grazing sun need more, or they show stripes
 scene.add(sun, sun.target);
 scene.add(new THREE.AmbientLight(0x8899bb, 0.04)); // faint fill; a hemisphere light would point one way on a sphere
 const flashlight = new THREE.SpotLight(0xfff1d6, 0, 0, 0.42, 0.35, FLASH_DECAY);
@@ -75,7 +78,7 @@ flashlight.castShadow = true;
 flashlight.shadow.mapSize.set(2048, 2048);
 Object.assign(flashlight.shadow.camera, { near: 0.3, far: 1300 });
 flashlight.shadow.bias = -0.0002;
-flashlight.shadow.normalBias = 0.05;
+flashlight.shadow.normalBias = 0.15;
 scene.add(flashlight, flashlight.target);
 
 const sky = new THREE.Group();
@@ -106,7 +109,18 @@ const sunDisc = (() => {
   sprite.scale.setScalar((2 * 10000 * Math.tan((0.267 * Math.PI) / 180)) / 0.255);
   return sprite;
 })();
-const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), new THREE.MeshLambertMaterial({ color: 0x4f7fd0, emissive: 0x060a14 }));
+// The Earth is a flat disc turned to the camera every frame, so it stays round at the edge of the
+// view, shaded as a lit ball. 1.9° across, as seen from the Moon.
+const earthSun = { value: new THREE.Vector3(1, 0, 0) };
+const earth = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.ShaderMaterial({
+    uniforms: { uSun: earthSun },
+    vertexShader: "varying vec2 vUv;\n#include <common>\n#include <logdepthbuf_pars_vertex>\nvoid main() { vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);\n#include <logdepthbuf_vertex>\n}",
+    fragmentShader: "uniform vec3 uSun; varying vec2 vUv;\n#include <common>\n#include <logdepthbuf_pars_fragment>\nvoid main() {\n#include <logdepthbuf_fragment>\n  float r2 = dot(vUv, vUv); if (r2 > 1.0) discard;\n  vec3 n = vec3(vUv, sqrt(1.0 - r2));\n  vec3 col = vec3(0.08, 0.2, 0.62) * max(dot(n, uSun), 0.0) * 1.1 + vec3(0.002, 0.004, 0.01);\n  gl_FragColor = vec4(col, 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}",
+    depthWrite: false,
+  }),
+);
 earth.scale.setScalar(10000 * Math.tan((0.95 * Math.PI) / 180));
 earth.position.copy(vec(scale(EARTH, 10000)));
 sky.add(sunDisc, earth);
@@ -256,7 +270,7 @@ function remeshAround(col: number) {
 
 // ---------- the ship ----------
 const shipCol = locate(SHIP);
-const shipBase = BOTTOM + column(shipCol).s;
+const shipBase = BOTTOM + surfaceHeight(SHIP);
 {
   const g = new THREE.Group();
   const hull = new THREE.MeshLambertMaterial({ color: 0xc9ccd1 });
@@ -323,6 +337,7 @@ const limbs: Record<"armL" | "armR" | "legL" | "legR", THREE.Group> = {} as neve
   scene.add(suit);
 }
 let thirdPerson = false, stride = 0;
+let facing: V3 = [1, 0, 0]; // the suit turns to where it moves
 function poseSuit(dt: number, up: V3) {
   const vh = tangent(player.vel, up);
   const speedH = len(vh);
@@ -340,7 +355,10 @@ function poseSuit(dt: number, up: V3) {
   limbs.armR.rotation.x = arm - tuck * 0.6;
   limbs.armL.rotation.z = 0.12 + tuck * 0.5;
   limbs.armR.rotation.z = -0.12 - tuck * 0.5;
-  const f = player.fwd, r = cross(f, up);
+  if (speedH > 0.2) facing = norm(vh);
+  facing = norm(tangent(facing, up));
+  if (!(len(facing) > 0.5)) facing = player.fwd;
+  const f = facing, r = cross(f, up);
   suit.matrixAutoUpdate = false;
   suit.matrix.makeBasis(vec(scale(r, -1)), vec(up), vec(f)).setPosition(vec(player.pos));
   suit.matrixWorldNeedsUpdate = true;
@@ -360,7 +378,7 @@ function spawn(i = 0) {
   const { name, at, look } = PLACES[i];
   placeIdx = i;
   player.col = locate(at);
-  player.pos = scale(at, BOTTOM + column(player.col).s + 0.01);
+  player.pos = scale(at, BOTTOM + world.topBelow(player.col, at, column(player.col).s) + 0.01);
   player.vel = [0, 0, 0];
   player.fwd = norm(tangent(add(look, at, -1), at));
   player.pitch = 0.15;
@@ -374,7 +392,7 @@ let selected = 0;
 let time = 0; // game seconds
 let speed = 1;
 let radiation = 0;
-let flashMode = 1;
+let flashMode = 1, powerMode = 0;
 
 // ---------- save ----------
 let dirty = false;
@@ -396,7 +414,7 @@ const testView = view.has("d");
 if (testView) {
   const dir = fromSouthPole((Number(view.get("az") ?? 0) * Math.PI) / 180, Number(view.get("d")));
   player.col = locate(dir);
-  player.pos = scale(dir, BOTTOM + column(player.col).s + 0.01);
+  player.pos = scale(dir, BOTTOM + world.topBelow(player.col, dir, column(player.col).s) + 0.01);
   // Yaw 0 faces the peak; standing on the peak, it faces away from the pole.
   const toPeak = tangent(add(PEAK, dir, -1), dir);
   player.fwd = norm(len(toPeak) > 1e-5 ? toPeak : tangent(add(dir, [0, 0, -1], -1), dir));
@@ -445,16 +463,26 @@ addEventListener("mousemove", (e) => {
 addEventListener("mousedown", (e) => {
   if (!locked) return;
   if (e.button === 0) { holding = true; holdTime = 0; }
-  if (e.button === 2) place();
+  if (e.button === 2) {
+    if (target) place();
+    else {
+      const eye = add(player.pos, norm(player.pos), EYE);
+      const { hit } = cast(eye, camDir(), VIEW);
+      if (hit) walkTo(hit, e.shiftKey);
+    }
+  }
 });
 addEventListener("mouseup", (e) => { if (e.button === 0) holding = false; });
 addEventListener("keydown", (e) => {
   keys.add(e.code);
+  if (["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyQ", "KeyT"].includes(e.code)) route = [];
   if (e.code.startsWith("Digit") && e.code !== "Digit0") selected = Number(e.code.slice(5)) - 1;
   if (e.code === "KeyF") {
-    flashMode = (flashMode + 1) % FLASH.length;
-    toast = `Flashlight: ${FLASH[flashMode].name}`;
-    toastTime = 2;
+    if (e.shiftKey) powerMode = (powerMode + 1) % POWER.length;
+    else flashMode = (flashMode + 1) % FLASH.length;
+    const fm = FLASH[flashMode];
+    toast = fm.reach ? `Flashlight: ${fm.name}, power ${POWER[powerMode].name}, reach ${Math.round(reachOf(fm, POWER[powerMode].k))} m` : "Flashlight: off";
+    toastTime = 2.5;
   }
   if (e.code === "KeyV" && !e.repeat) thirdPerson = !thirdPerson;
   if (e.code === "KeyQ") {
@@ -473,26 +501,30 @@ addEventListener("keydown", (e) => {
 });
 addEventListener("keyup", (e) => keys.delete(e.code));
 
+const camDir = () => norm(add(scale(player.fwd, Math.cos(player.pitch)), norm(player.pos), Math.sin(player.pitch)));
+
 // ---------- picking ----------
 interface Cell { col: number; layer: number }
 let target: Cell | null = null;
 let placeAt: Cell | null = null;
-function pick(eye: V3, dir: V3) {
-  target = placeAt = null;
-  let col = player.col, prev: Cell | null = null;
-  for (let t = 0.02; t < REACH; t += 0.03) {
+// The first cell along a ray that holds ground or a block, and the empty cell just before it.
+function cast(eye: V3, dir: V3, reach: number): { hit: Cell | null; before: Cell | null } {
+  let col = player.col, before: Cell | null = null;
+  for (let t = 0.02; t < reach; t += t < REACH ? 0.03 : 0.08) {
     const p = add(eye, dir, t);
-    col = locate(norm(p), col);
-    const layer = Math.floor(len(p) - BOTTOM);
-    if (prev && prev.col === col && prev.layer === layer) continue;
-    if (isWall(col)) return;
-    if (world.get(col, layer) !== AIR) {
-      target = { col, layer };
-      placeAt = prev;
-      return;
-    }
-    prev = { col, layer };
+    const d = norm(p);
+    col = locate(d, col);
+    if (isWall(col)) return { hit: null, before: null };
+    const h = len(p) - BOTTOM, layer = Math.floor(h);
+    if (world.solidAt(col, d, h)) return { hit: { col, layer }, before };
+    if (world.fill(col, layer) !== GROUND) before = { col, layer };
   }
+  return { hit: null, before: null };
+}
+function pick(eye: V3, dir: V3) {
+  const { hit, before } = cast(eye, dir, REACH);
+  target = hit;
+  placeAt = hit && before ? before : null;
 }
 
 function edit(col: number, layer: number, block: number) {
@@ -526,8 +558,181 @@ function place() {
   edit(placeAt.col, placeAt.layer, b);
 }
 
+// ---------- auto walk (test tool) ----------
+// Right click on a cell out of reach: walk there the way robots will, from cell centre to cell
+// centre, turning only on a centre and only toward a hexagon side, jumping up ledges.
+interface Leg { col: number; h: number; jump: number; speed: number; started: boolean }
+let route: Leg[] = [];
+let legTime = 0;
+const JUMP_HIGH = Math.sqrt(2 * GRAVITY * 2.55); // the same height as a held jump
+
+// The height you stand at in a column's centre, coming from height `near`; null if you cannot.
+function standAt(col: number, near: number): number | null {
+  if (isWall(col)) return null;
+  const c = center(col);
+  const g = ground(col, c, near + 2.6);
+  if (g.down || g.top < near - 8) return null;
+  for (const dh of [0.3, 1, HEIGHT]) if (world.solidAt(col, c, g.top + dh)) return null;
+  return g.top;
+}
+
+// Middle of the side shared by a column and its neighbour number m.
+function sideMid(col: number, m: number): V3 {
+  const d = column(col).dirs, n = neighbors(col).length, m0 = (m + n - 1) % n;
+  return norm([d[3 * (m0 + 1)] + d[3 * (m + 1)], d[3 * (m0 + 1) + 1] + d[3 * (m + 1) + 1], d[3 * (m0 + 1) + 2] + d[3 * (m + 1) + 2]]);
+}
+
+// How to get from standing at (a, ha) to the centre of neighbour m.
+function move(a: number, ha: number, m: number, speed: number): Leg | null {
+  const b = neighbors(a)[m];
+  const hb = standAt(b, ha);
+  if (hb === null) return null;
+  const mid = sideMid(a, m);
+  const sideA = world.topBelow(a, mid, ha + 2.6), sideB = world.topBelow(b, mid, ha + 2.6);
+  const rise = hb - ha;
+  const d = R0 * Math.acos(Math.min(1, dot(center(a), center(b))));
+  // Smooth ground: just walk.
+  if (Math.abs(sideB - sideA) <= STEP && rise <= MAX_GRADE * d) return { col: b, h: hb, jump: 0, speed, started: false };
+  // Down a ledge: walk off slowly enough to land on the next centre.
+  if (rise < 0 && sideB <= ha + STEP) {
+    if (rise < -8) return null;
+    const t = Math.sqrt((2 * -rise) / GRAVITY);
+    return { col: b, h: hb, jump: 0, speed: Math.min(speed, (d / 2) / t), started: false };
+  }
+  // Up a ledge: jump.
+  const bar = Math.max(sideB, hb) - ha;
+  const v = bar + 0.15 <= (JUMP * JUMP) / (2 * GRAVITY) ? JUMP : JUMP_HIGH;
+  if (bar + 0.15 > (v * v) / (2 * GRAVITY)) return null;
+  if (world.solidAt(a, center(a), ha + bar + HEIGHT + 0.2)) return null;
+  // Take-off speed that lands on the centre: the side stops you until your feet clear it.
+  const tClear = (v - Math.sqrt(Math.max(0, v * v - 2 * GRAVITY * Math.max(0, bar - STEP)))) / GRAVITY;
+  const tLand = (v + Math.sqrt(v * v - 2 * GRAVITY * rise)) / GRAVITY;
+  const xe = d / 2 - RADIUS;
+  let u = d / tLand;
+  if (u * tClear > xe) u = (d - xe) / (tLand - tClear);
+  return { col: b, h: hb, jump: v, speed: u, started: false };
+}
+
+// A* over columns: onto the cell's column when you can stand there, else to within reach of it.
+function plan(from: number, h: number, goal: Cell, speed: number): Leg[] | null {
+  const gp = scale(center(goal.col), BOTTOM + goal.layer + 0.5);
+  const onTop = standAt(goal.col, goal.layer) !== null;
+  const near = onTop ? 0 : REACH - 0.7;
+  const dist = (col: number, hh: number) => (onTop ? R0 * Math.acos(Math.min(1, dot(center(col), center(goal.col)))) : len(add(scale(center(col), BOTTOM + hh + EYE), gp, -1)));
+  type Node = { col: number; h: number; g: number; f: number; leg: Leg | null; prev: Node | null };
+  const heap: Node[] = [];
+  const push = (x: Node) => {
+    heap.push(x);
+    for (let i = heap.length - 1; i > 0; ) {
+      const pI = (i - 1) >> 1;
+      if (heap[pI].f <= heap[i].f) break;
+      [heap[pI], heap[i]] = [heap[i], heap[pI]];
+      i = pI;
+    }
+  };
+  const pop = () => {
+    const top = heap[0], last = heap.pop()!;
+    if (heap.length) {
+      heap[0] = last;
+      for (let i = 0; ; ) {
+        const l = 2 * i + 1, r = l + 1;
+        let s = i;
+        if (l < heap.length && heap[l].f < heap[s].f) s = l;
+        if (r < heap.length && heap[r].f < heap[s].f) s = r;
+        if (s === i) break;
+        [heap[s], heap[i]] = [heap[i], heap[s]];
+        i = s;
+      }
+    }
+    return top;
+  };
+  const best = new Map<number, number>();
+  push({ col: from, h, g: 0, f: Math.max(0, dist(from, h) - near), leg: null, prev: null });
+  best.set(from, 0);
+  for (let count = 0; heap.length && count < 60000; count++) {
+    const x = pop();
+    if (x.g > (best.get(x.col) ?? Infinity)) continue;
+    if (onTop ? x.col === goal.col : dist(x.col, x.h) <= near) {
+      const legs: Leg[] = [];
+      for (let y: Node | null = x; y && y.leg; y = y.prev) legs.unshift(y.leg);
+      return legs;
+    }
+    const nb = neighbors(x.col);
+    for (let m = 0; m < nb.length; m++) {
+      const leg = move(x.col, x.h, m, speed);
+      if (!leg) continue;
+      const g = x.g + 1 + (leg.jump ? 0.5 : 0);
+      if (g >= (best.get(leg.col) ?? Infinity)) continue;
+      best.set(leg.col, g);
+      push({ col: leg.col, h: leg.h, g, f: g + Math.max(0, dist(leg.col, leg.h) - near), leg, prev: x });
+    }
+  }
+  return null;
+}
+
+function walkTo(goal: Cell, run: boolean) {
+  const speed = run ? RUN : WALK;
+  const h = len(player.pos) - BOTTOM;
+  const legs = plan(player.col, h, goal, speed);
+  if (!legs) { route = []; toast = "No way there found"; toastTime = 2.5; return; }
+  // First to the centre of the cell you stand in.
+  route = [{ col: player.col, h, jump: 0, speed, started: false }, ...legs];
+  legTime = 0;
+  toast = `Walking there: ${legs.length} cells`;
+  toastTime = 2;
+}
+
+// What the auto walk asks of the physics this step.
+function autoWalk(up: V3, dt: number): { wish?: V3; jump?: { v: number; vh: V3 } } | null {
+  if (!route.length) return null;
+  const leg = route[0];
+  legTime += dt;
+  const off = tangent(add(scale(center(leg.col), len(player.pos)), player.pos, -1), up);
+  const dist = len(off);
+  if (!player.grounded) return null;
+  if (leg.jump && !leg.started) {
+    leg.started = true;
+    return { jump: { v: leg.jump, vh: scale(norm(off), leg.speed) } };
+  }
+  if (dist < 0.03) {
+    route.shift();
+    legTime = 0;
+    if (!route.length) { toast = "Arrived"; toastTime = 1.5; }
+    return { wish: [0, 0, 0] };
+  }
+  if (legTime > 8) { route = []; toast = "Auto walk stuck, stopped"; toastTime = 2.5; return null; }
+  leg.started = true;
+  // After a jump, finish on the centre at walking speed.
+  const speed = leg.jump ? WALK : leg.speed;
+  return { wish: scale(norm(off), Math.min(speed, dist / dt)) };
+}
+
 // ---------- physics ----------
+const STEP = 0.3; // the highest ledge you walk onto without jumping
+const MAX_GRADE = Math.tan((40 * Math.PI) / 180); // steeper natural ground slides you down
 let jumpHeld = 0;
+let flight: V3 | null = null; // in the air the take-off velocity stays until touch-down
+let sliding: V3 | null = null; // downhill direction while sliding on steep ground
+
+// The ground under a point: its height, and whether it is natural ground too steep to stand on.
+function ground(col: number, d: V3, h: number): { top: number; down: V3 | null } {
+  const top = world.topBelow(col, d, h);
+  const l = Math.ceil(top) - 1;
+  if (world.fill(col, l) !== GROUND || top >= l + 1) return { top, down: null };
+  const { grade, down } = slopeIn(column(col), d);
+  return { top, down: grade > MAX_GRADE ? down : null };
+}
+
+// Material in a neighbour column next to the player: too high to step onto, and below head height.
+function blocks(n: number, edge: V3, h: number): boolean {
+  if (isWall(n)) return true;
+  for (let l = Math.floor(h); l < h + HEIGHT - 0.05; l++) {
+    const t = world.fillTop(n, l, edge);
+    if (t > l && t > h + STEP) return true;
+  }
+  return false;
+}
+
 function step(dt: number) {
   const up = norm(player.pos);
   player.fwd = norm(tangent(player.fwd, up));
@@ -540,13 +745,22 @@ function step(dt: number) {
   const run = keys.has("ShiftLeft") || keys.has("ShiftRight");
   if (len(wish) > 0) wish = scale(norm(wish), run ? RUN : WALK);
   else if (cruise) wish = scale(player.fwd, cruise);
+  const auto = autoWalk(up, dt);
+  if (auto?.wish) wish = auto.wish;
   let vr = dot(player.vel, up);
   let vh = tangent(player.vel, up);
+  let jumped = false;
   if (player.grounded) {
     vh = wish;
-    if (keys.has("Space")) { vr = JUMP; player.grounded = false; jumpHeld = 0; }
+    if (auto?.jump) { vr = auto.jump.v; vh = auto.jump.vh; jumpHeld = JUMP_HOLD; jumped = true; }
+    else if (keys.has("Space")) { vr = JUMP; jumpHeld = 0; jumped = true; }
+    if (jumped) { player.grounded = false; flight = vh; }
+  } else if (sliding) {
+    vh = add(vh, tangent(sliding, up), GRAVITY * 0.6 * dt);
   } else {
-    vh = add(vh, add(wish, vh, -1), Math.min(1, 2 * dt));
+    // No steering in the air.
+    if (!flight) flight = vh;
+    vh = tangent(flight, up);
   }
   if (!player.grounded && keys.has("Space") && jumpHeld < JUMP_HOLD && vr > 0) {
     vr += JUMP_BOOST * dt;
@@ -556,15 +770,21 @@ function step(dt: number) {
   player.vel = add(vh, up, vr);
   let p = add(player.pos, player.vel, dt);
 
-  // Walls between the player's column and its neighbours.
+  // Hexagon sides of mined and placed cells, and walls round the pentagons.
   let r = len(p);
   player.col = locate(norm(p), player.col);
-  const lo = Math.floor(r - BOTTOM + 0.05), hi = Math.floor(r - BOTTOM + HEIGHT - 0.05);
+  const h0 = r - BOTTOM;
   const c = center(player.col);
-  for (const n of neighbors(player.col)) {
-    let blocked = isWall(n);
-    for (let l = lo; !blocked && l <= hi; l++) blocked = world.get(n, l) !== AIR;
-    if (!blocked) continue;
+  const cd = column(player.col).dirs;
+  const nb = neighbors(player.col);
+  for (let m = 0; m < nb.length; m++) {
+    const n = nb[m], m0 = (m + nb.length - 1) % nb.length;
+    const k0: V3 = [cd[3 * (m0 + 1)], cd[3 * (m0 + 1) + 1], cd[3 * (m0 + 1) + 2]];
+    const k1: V3 = [cd[3 * (m + 1)], cd[3 * (m + 1) + 1], cd[3 * (m + 1) + 2]];
+    // The point of the shared side nearest the player.
+    const e = add(k1, k0, -1);
+    const t = Math.min(1, Math.max(0, dot(add(norm(p), k0, -1), e) / dot(e, e)));
+    if (!blocks(n, norm(add(k0, e, t)), h0)) continue;
     const cc = scale(c, r), nn = scale(center(n), r);
     const d = norm(add(nn, cc, -1));
     const mid = scale(add(cc, nn), 0.5);
@@ -585,18 +805,24 @@ function step(dt: number) {
   const dir = norm(p);
   player.col = locate(dir, player.col);
   vr = dot(player.vel, dir);
-  const feet = Math.floor(r - BOTTOM);
-  if (world.get(player.col, feet) !== AIR) {
-    r = BOTTOM + feet + 1;
+  let g = ground(player.col, dir, r - BOTTOM);
+  if (r - BOTTOM < g.top) {
+    r = BOTTOM + g.top;
     if (vr < 0) player.vel = add(player.vel, dir, -vr);
   }
-  const head = Math.floor(r + HEIGHT - BOTTOM);
-  if (world.get(player.col, head) !== AIR && vr > 0) {
-    r = BOTTOM + head - HEIGHT - 0.001;
+  const head = r - BOTTOM + HEIGHT;
+  if (vr > 0 && world.solidAt(player.col, dir, head)) {
+    r = BOTTOM + Math.floor(head) - HEIGHT - 0.001;
     player.vel = add(player.vel, dir, -vr);
   }
-  const below = Math.floor(r - BOTTOM - 0.02);
-  player.grounded = world.get(player.col, below) !== AIR && r - (BOTTOM + below + 1) < 0.03;
+  let gap = r - BOTTOM - g.top;
+  // Walking downhill: stay on the ground instead of hopping off it.
+  if (player.grounded && !jumped && gap > 0 && gap < 0.25 && !g.down) { r -= gap; gap = 0; }
+  const onGround = gap < 0.03 && dot(player.vel, dir) < 0.05; // rising off the ground is not standing on it
+  if (onGround) g = ground(player.col, dir, r - BOTTOM + 0.001);
+  player.grounded = onGround && !g.down;
+  sliding = onGround ? g.down : null;
+  if (player.grounded || sliding) flight = null;
   player.pos = scale(dir, r);
 }
 
@@ -629,37 +855,11 @@ function hud(lit: boolean) {
   const prog = $("progress");
   prog.style.display = (holding || autoCollect) && target ? "block" : "none";
   $("toast").textContent = toastTime > 0 ? toast : "";
-  $("cruise").textContent = cruise ? `Auto ${cruise === RUN ? "run: Shift+Q" : "walk: Q"} to stop` : "";
+  $("cruise").textContent = route.length ? `Auto walk: ${route.length} cells to go; W A S D stops` : cruise ? `Auto ${cruise === RUN ? "run: Shift+Q" : "walk: Q"} to stop` : "";
   prog.style.setProperty("--p", `${Math.min(1, holdTime / COLLECT_TIME) * 360}deg`);
   const pending = queue.length + busy.reduce((a, b) => a + b, 0);
   $("loading").textContent = pending > 0 ? `Loading terrain… ${pending}` : "";
   $("target").textContent = target ? BLOCK_NAMES[world.get(target.col, target.layer)] : "";
-}
-
-// ---------- target outline ----------
-const outline = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7 }));
-scene.add(outline);
-let outlined = "";
-function drawOutline() {
-  const k = target ? `${target.col},${target.layer}` : "";
-  if (k === outlined) return;
-  outlined = k;
-  outline.visible = !!target;
-  if (!target) return;
-  const c = center(target.col), r0 = BOTTOM + target.layer - 0.01, r1 = r0 + 1.02;
-  const o = scale(c, r0);
-  const cs = corners(target.col).map((x) => norm(add(c, add(x, c, -1), 1.04)));
-  const pts: number[] = [];
-  const push = (v: V3) => pts.push(v[0] - o[0], v[1] - o[1], v[2] - o[2]);
-  cs.forEach((a, m) => {
-    const b = cs[(m + 1) % cs.length];
-    for (const r of [r0, r1]) { push(scale(a, r)); push(scale(b, r)); }
-    push(scale(a, r0)); push(scale(a, r1));
-  });
-  outline.geometry.dispose();
-  outline.geometry = new THREE.BufferGeometry();
-  outline.geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
-  outline.position.copy(vec(o));
 }
 
 // ---------- main loop ----------
@@ -681,7 +881,7 @@ function frame(now: number) {
 
   const up = norm(player.pos);
   const eye = add(player.pos, up, EYE);
-  const look = norm(add(scale(player.fwd, Math.cos(player.pitch)), up, Math.sin(player.pitch)));
+  const look = camDir();
   suit.visible = thirdPerson;
   poseSuit(dt, up);
   let cam = eye;
@@ -691,7 +891,7 @@ function frame(now: number) {
     for (; d < 4; d += 0.1) {
       const p = add(eye, look, -d);
       col = locate(norm(p), col);
-      if (world.solid(col, Math.floor(len(p) - BOTTOM))) break;
+      if (world.solidAt(col, norm(p), len(p) - BOTTOM)) break;
     }
     cam = add(eye, look, -(d - 0.3));
   }
@@ -706,10 +906,12 @@ function frame(now: number) {
   sky.position.copy(camera.position);
   farUniforms.uCenter.value.copy(vec(player.pos));
   sunDisc.position.copy(vec(scale(S, 10000)));
+  earth.quaternion.copy(camera.quaternion);
+  earthSun.value.copy(vec(S)).applyQuaternion(camera.quaternion.clone().invert());
   const fm = FLASH[flashMode];
   flashlight.visible = fm.reach > 0;
-  flashlight.intensity = FLASH_FAR * fm.reach ** FLASH_DECAY;
-  flashlight.distance = fm.reach * 1.3;
+  flashlight.intensity = POWER[powerMode].k * FLASH_FAR * fm.reach ** FLASH_DECAY;
+  flashlight.distance = reachOf(fm, POWER[powerMode].k) * 1.5;
   flashlight.angle = fm.angle;
   flashlight.penumbra = fm.penumbra;
   flashlight.position.copy(vec(add(eye, cross(look, up), 0.25)));
@@ -735,7 +937,6 @@ function frame(now: number) {
     holdTime += dt;
     if (holdTime >= COLLECT_TIME) { collect(); holdTime = 0; autoCollect = false; }
   } else holdTime = 0;
-  drawOutline();
 
   chunkTimer -= dt;
   if (chunkTimer <= 0) { chunkTimer = 0.4; updateChunks(up); }
@@ -752,6 +953,6 @@ requestAnimationFrame(frame);
   player, world, chunks, inventory, keys, step, collect, place, get cruise() { return cruise; }, get autoCollect() { return autoCollect; },
   get target() { return target; }, get placeAt() { return placeAt; }, get pending() { return queue.length + busy.reduce((a, b) => a + b, 0); },
   get radiation() { return radiation; }, get lit() { return lit; },
-  get thirdPerson() { return thirdPerson; }, set thirdPerson(v: boolean) { thirdPerson = v; },
+  walkTo, grid: { locate, neighbors, center }, get route() { return route; }, get thirdPerson() { return thirdPerson; }, set thirdPerson(v: boolean) { thirdPerson = v; },
   get time() { return time; }, set time(t: number) { time = t; }, select(s: number) { selected = s; },
 };

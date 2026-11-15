@@ -331,18 +331,18 @@ const arms: THREE.Group[] = [];
   const grey = new THREE.MeshLambertMaterial({ color: 0x8a8d92, depthTest: false });
   for (const side of [1, -1]) {
     const arm = new THREE.Group();
-    const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.42, 4, 12), white);
+    const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.42, 4, 12), white);
     sleeve.rotation.x = Math.PI / 2;
     sleeve.position.z = 0.24;
-    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.05, 14), grey);
+    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.058, 0.04, 14), grey);
     cuff.rotation.x = Math.PI / 2;
     cuff.position.z = -0.02;
-    const glove = new THREE.Mesh(new THREE.SphereGeometry(0.068, 14, 10), grey);
+    const glove = new THREE.Mesh(new THREE.SphereGeometry(0.048, 14, 10), grey);
     glove.scale.set(1, 0.8, 1.25);
-    glove.position.z = -0.08;
+    glove.position.z = -0.06;
     arm.add(sleeve, cuff, glove);
     // From the shoulder, off screen below, toward the middle of the view.
-    arm.position.set(0.28 * side, -0.24, -0.5);
+    arm.position.set(0.36 * side, -0.32, -0.72);
     arm.rotation.set(0.35, 0.28 * side, 0);
     hands.add(arm);
     arms.push(arm);
@@ -358,7 +358,7 @@ function poseHands(dt: number, up: V3, look: V3, lamp: number) {
   arms.forEach((arm, i) => {
     const side = i === 0 ? 1 : -1;
     const phase = stride + (i === 0 ? 0 : Math.PI);
-    arm.position.set(0.28 * side + 0.012 * bob * Math.sin(phase), -0.24 - 0.02 * bob * Math.abs(Math.cos(phase)), -0.5);
+    arm.position.set(0.36 * side + 0.012 * bob * Math.sin(phase), -0.32 - 0.02 * bob * Math.abs(Math.cos(phase)), -0.72);
     // The right hand digs while you collect, and jabs when you place a block.
     const dig = i === 0 && working ? 0.3 * Math.sin(performance.now() / 70) : 0;
     const jab = i === 0 ? 0.5 * Math.sin((punch / 0.25) * Math.PI) : 0;

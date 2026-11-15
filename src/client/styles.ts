@@ -62,6 +62,29 @@ vec3 palette(float blk) {
 }
 `;
 
+// Shadows with one crisp, smooth edge. The shadow map is filtered over a few texels, then cut
+// at the middle of the filter. With the sun on the horizon a texel stretches over metres of
+// ground, and the plain filter drew its steps as jagged tone bands.
+const CRISP = /* glsl */ `
+#ifdef USE_SHADOWMAP
+float shadowLerp(sampler2D m, vec2 size, vec2 uv, float z) {
+  vec2 t = uv * size - 0.5;
+  vec2 f = fract(t), b = (floor(t) + 0.5) / size, px = 1.0 / size;
+  return mix(mix(texture2DCompare(m, b, z), texture2DCompare(m, b + vec2(px.x, 0.0), z), f.x),
+             mix(texture2DCompare(m, b + vec2(0.0, px.y), z), texture2DCompare(m, b + px, z), f.x), f.y);
+}
+float crispShadow(sampler2D m, vec2 size, float intensity, float bias, float radius, vec4 coord) {
+  coord.xyz /= coord.w;
+  coord.z += bias;
+  if (coord.x < 0.0 || coord.x > 1.0 || coord.y < 0.0 || coord.y > 1.0 || coord.z > 1.0) return 1.0;
+  float s = 0.0;
+  for (int i = -1; i <= 1; i++)
+    for (int j = -1; j <= 1; j++) s += shadowLerp(m, size, coord.xy + vec2(float(i), float(j)) * 1.25 / size, coord.z);
+  return mix(1.0 - intensity, 1.0, smoothstep(0.4, 0.6, s / 9.0));
+}
+#endif
+`;
+
 // Patch a terrain material: textures for style 0, flat colours and banded light for style 1.
 // Style 2 keeps plain colours here; the comic pass inks the whole picture afterwards.
 export function styleTerrain(sh: THREE.WebGLProgramParametersWithUniforms) {
@@ -103,9 +126,10 @@ export function styleTerrain(sh: THREE.WebGLProgramParametersWithUniforms) {
     diffuseColor.rgb = c * (0.9 + 0.2 * vnoise(vWorldT * 0.07));
   }`,
     )
+    .replace("#include <shadowmap_pars_fragment>", `#include <shadowmap_pars_fragment>\n${CRISP}`)
     .replace(
       "#include <lights_fragment_begin>",
-      `#include <lights_fragment_begin>
+      `${THREE.ShaderChunk.lights_fragment_begin.replaceAll("getShadow(", "crispShadow(")}
   // How much sun reaches this point: the contour lines show only where it does not.
   float sunLit = 0.0;
   #if NUM_DIR_LIGHTS > 0
@@ -115,7 +139,7 @@ export function styleTerrain(sh: THREE.WebGLProgramParametersWithUniforms) {
     float sh = 1.0;
     #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
     DirectionalLightShadow sunSh = directionalLightShadows[0];
-    sh = getShadow(directionalShadowMap[0], sunSh.shadowMapSize, sunSh.shadowIntensity, sunSh.shadowBias, sunSh.shadowRadius, vDirectionalShadowCoord[0]);
+    sh = crispShadow(directionalShadowMap[0], sunSh.shadowMapSize, sunSh.shadowIntensity, sunSh.shadowBias, sunSh.shadowRadius, vDirectionalShadowCoord[0]);
     #endif
     sunLit = sh * saturate(dot(geometryNormal, sunInc.direction));
   }
@@ -168,6 +192,22 @@ export function comicPass(renderer: THREE.WebGLRenderer, far: number) {
       varying vec2 vUv;
       float dist(vec2 uv) { return exp2(texture2D(tDepth, uv).x * uLogFar) - 1.0; }
       float lum(vec2 uv) { return dot(texture2D(tColor, uv).rgb, vec3(0.2126, 0.7152, 0.0722)) * 1.1; }
+      // Far away the light is averaged over a patch that grows with distance before it is cut
+      // into tones, so distant ground shows large forms instead of countless specks. Only
+      // pixels at about the same distance count, so ridges keep their outline. The average is
+      // taken over the logarithm, as the tones are spaced.
+      float lumFar(vec2 uv, float d0, float l0) {
+        float r = clamp((d0 - 40.0) / 30.0, 0.0, 8.0) * uScale;
+        if (r < 0.75) return l0;
+        float sum = log2(l0 + 0.002), w = 1.0;
+        for (int k = 0; k < 20; k++) {
+          float a = float(k) * 2.39996;
+          vec2 o = vec2(cos(a), sin(a)) * r * sqrt((float(k) + 0.5) / 20.0) * uPx;
+          float dk = dist(uv + o);
+          if (abs(dk - d0) < 0.06 * d0) { sum += log2(lum(uv + o) + 0.002); w += 1.0; }
+        }
+        return exp2(sum / w) - 0.002;
+      }
       void main() {
         float d0 = dist(vUv), l = lum(vUv);
         bool sky = texture2D(tDepth, vUv).x > 0.9999;
@@ -199,6 +239,7 @@ export function comicPass(renderer: THREE.WebGLRenderer, far: number) {
           // Four flat tones from cream to indigo, keeping a little of each surface's own hue.
           vec3 col = texture2D(tColor, vUv).rgb * 1.1;
           vec3 hue = clamp(col / max(l, 1e-4), 0.6, 1.5);
+          if (!sky) l = lumFar(vUv, d0, l);
           vec3 tone = l > 0.2 ? vec3(0.98, 0.94, 0.84) : l > 0.04 ? vec3(0.87, 0.67, 0.56) : l > 0.006 ? vec3(0.34, 0.33, 0.56) : vec3(0.11, 0.1, 0.25);
           vec3 c = sky ? (l > 0.12 ? vec3(1.0, 0.97, 0.9) : vec3(0.0)) : tone * mix(vec3(1.0), hue, 0.35);
           if (edge) c = vec3(0.04, 0.03, 0.09);

@@ -322,6 +322,7 @@ const shipBase = BOTTOM + surfaceHeight(SHIP);
 // depth, which the ink passes read for outlines.
 const handScene = new THREE.Scene();
 const hands = new THREE.Group();
+hands.visible = false; // hidden until they look right
 const handSun = new THREE.DirectionalLight(0xfff6e8, 0);
 const handLamp = new THREE.PointLight(0xfff1d6, 0, 3, 1);
 handScene.add(hands, handSun, handLamp, new THREE.AmbientLight(0x8899bb, 0.06));
@@ -485,12 +486,6 @@ addEventListener("mousedown", (e) => {
 });
 addEventListener("mouseup", (e) => { if (e.button === 0) holding = false; });
 addEventListener("keydown", (e) => {
-  // Test tool: Ctrl+1..7 (or Alt+1..7) switch the look of the ground.
-  if ((e.ctrlKey || e.altKey) && /^Digit[1-7]$/.test(e.code)) {
-    e.preventDefault();
-    setStyle(Number(e.code.slice(5)) - 1);
-    return;
-  }
   keys.add(e.code);
   if (["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyQ", "KeyT"].includes(e.code)) route = [];
   if (e.code.startsWith("Digit") && e.code !== "Digit0") selected = Number(e.code.slice(5)) - 1;
@@ -884,20 +879,13 @@ function hud(lit: boolean) {
 
 // ---------- looks ----------
 let comic: ReturnType<typeof comicPass> | null = null;
+// One look for now: pastel and ink with smooth ground. The others stay for comparison through
+// the address (#style=0 to 6).
 function setStyle(v: number) {
   styleUniform.value = v;
   if (INKED.includes(v) && !comic) comic = comicPass(renderer, camera.far);
-  try { localStorage.setItem("moon-style", String(v)); } catch { /* storage blocked */ }
-  toast = `Look: ${STYLES[v]}`;
-  toastTime = 2;
 }
-{
-  let v = 0;
-  try { v = Number(localStorage.getItem("moon-style") ?? 0) || 0; } catch { /* storage blocked */ }
-  if (view.has("style")) v = Number(view.get("style"));
-  setStyle(Math.min(STYLES.length - 1, Math.max(0, v)));
-  toastTime = 0;
-}
+setStyle(view.has("style") ? Math.min(STYLES.length - 1, Math.max(0, Number(view.get("style")) || 0)) : 6);
 
 // ---------- main loop ----------
 let last = performance.now();

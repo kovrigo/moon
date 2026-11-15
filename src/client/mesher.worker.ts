@@ -1,6 +1,6 @@
 // Builds chunk meshes off the main thread. Holds its own copy of the edits.
 import { BOTTOM, FACE_CENTRES, LAYERS, N, R0, SEA, type V3, canonical, center, colId, corners, cross, dot, lattice, neighbors, norm } from "../sim/grid";
-import { BLOCK_COLORS, DARK_REGOLITH, LIGHT_REGOLITH, column, columnAt, height } from "../sim/terrain";
+import { BLOCK_COLORS, column, groundColor, height } from "../sim/terrain";
 import { EMPTY, FULL, GROUND, World } from "../sim/world";
 
 export const CHUNK = 16;
@@ -16,9 +16,10 @@ class Buf {
   block = 0; // the kind of block the next triangles belong to, for the shader's textures
   constructor(readonly o: V3) {}
   // Per-vertex normals, and per-vertex edge weights: component k falls to 0 at the edge facing
-  // vertex k when that edge is a border to draw, and stays 1 otherwise.
-  tri3(v: V3[], n: V3[], e: V3[], rgb: V3) {
+  // vertex k when that edge is a border to draw, and stays 1 otherwise. One colour, or one per vertex.
+  tri3(v: V3[], n: V3[], e: V3[], color: V3 | V3[]) {
     for (let i = 0; i < 3; i++) {
+      const rgb = Array.isArray(color[0]) ? (color as V3[])[i] : (color as V3);
       this.pos.push(v[i][0] - this.o[0], v[i][1] - this.o[1], v[i][2] - this.o[2]);
       this.nor.push(n[i][0], n[i][1], n[i][2]);
       this.edg.push(e[i][0], e[i][1], e[i][2]);
@@ -43,12 +44,12 @@ function tint(block: number, col: number, layer: number): V3 {
   return [base[0] * v, base[1] * v, base[2] * v];
 }
 
-// A polygon point: direction, height in layers, an optional smooth normal, and flags:
-// OUTER on the hexagon's rim, CLIPPED made by the last clip.
-type Pt = { d: V3; h: number; n?: V3; e?: number };
+// A polygon point: direction, height in layers, an optional smooth normal and ground colour,
+// and flags: OUTER on the hexagon's rim, CLIPPED made by the last clip.
+type Pt = { d: V3; h: number; n?: V3; c?: V3; e?: number };
 const OUTER = 1, CLIPPED = 2;
 const lerp3 = (a: V3, b: V3, t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-const lerpPt = (a: Pt, b: Pt, t: number): Pt => ({ d: lerp3(a.d, b.d, t), h: a.h + (b.h - a.h) * t, n: a.n && b.n ? lerp3(a.n, b.n, t) : undefined, e: (a.e ?? 0) & (b.e ?? 0) & OUTER });
+const lerpPt = (a: Pt, b: Pt, t: number): Pt => ({ d: lerp3(a.d, b.d, t), h: a.h + (b.h - a.h) * t, n: a.n && b.n ? lerp3(a.n, b.n, t) : undefined, c: a.c && b.c ? lerp3(a.c, b.c, t) : undefined, e: (a.e ?? 0) & (b.e ?? 0) & OUTER });
 
 // Keep the part of a polygon with height above (or below) a level.
 function clip(poly: Pt[], level: number, above: boolean): Pt[] {
@@ -67,6 +68,7 @@ function clip(poly: Pt[], level: number, above: boolean): Pt[] {
 }
 
 // Emit a convex polygon facing `want`, at each point's own height or at a fixed one.
+// Natural ground (own heights) takes the points' ground colours, cut faces the block's `rgb`.
 // `border(i)`: whether the polygon's edge from point i to point i+1 is drawn as a line.
 function emit(b: Buf, poly: Pt[], want: V3, rgb: V3, at_?: number, border?: (i: number) => boolean) {
   if (poly.length < 3) return;
@@ -89,8 +91,11 @@ function emit(b: Buf, poly: Pt[], want: V3, rgb: V3, at_?: number, border?: (i: 
     // Edges of this triangle that are polygon edges marked as borders.
     const b0 = bd(i), b1 = i + 1 === last && bd(last), b2 = i === 1 && bd(0);
     const e: V3[] = [[1, b1 ? 0 : 1, b2 ? 0 : 1], [b0 ? 0 : 1, 1, b2 ? 0 : 1], [b0 ? 0 : 1, b1 ? 0 : 1, 1]];
-    if (flip) b.tri3([p0, p2, p1], [ns[0], ns[2], ns[1]], [e[0], e[2], e[1]], rgb);
-    else b.tri3([p0, p1, p2], ns, e, rgb);
+    const q = [poly[0], poly[i], poly[i + 1]];
+    const cs: V3 | V3[] = at_ === undefined && q.every((p) => p.c) ? q.map((p) => p.c!) : rgb;
+    const csF: V3 | V3[] = cs === rgb ? rgb : [(cs as V3[])[0], (cs as V3[])[2], (cs as V3[])[1]];
+    if (flip) b.tri3([p0, p2, p1], [ns[0], ns[2], ns[1]], [e[0], e[2], e[1]], csF);
+    else b.tri3([p0, p1, p2], ns, e, cs);
   }
 }
 
@@ -132,6 +137,18 @@ function fanNormals(col: number): V3[] {
   return out;
 }
 
+// Ground colours at a column's centre and corners. Corners are shared, so colour runs on smoothly.
+const colorCache = new Map<number, V3[]>();
+function fanColors(col: number): V3[] {
+  let out = colorCache.get(col);
+  if (out) return out;
+  if (colorCache.size > 60000) colorCache.clear();
+  const d = column(col).dirs;
+  out = Array.from({ length: d.length / 3 }, (_, i) => groundColor([d[3 * i], d[3 * i + 1], d[3 * i + 2]]));
+  colorCache.set(col, out);
+  return out;
+}
+
 function meshChunk(f: number, ci: number, cj: number, origin: V3) {
   const b = new Buf(origin);
   for (let i = ci * CHUNK; i < (ci + 1) * CHUNK; i++)
@@ -148,8 +165,9 @@ function meshChunk(f: number, ci: number, cj: number, origin: V3) {
       const H = (m: number) => cc.fan[m + 1];
       // The fan: triangles from the centre to each pair of corners.
       const tris: Pt[][] = [];
-      const fn = fanNormals(col);
-      for (let m = 0; m < n; m++) tris.push([{ d: c, h: cc.fan[0], n: fn[0], e: 0 }, { d: K(m), h: H(m), n: fn[m + 1], e: OUTER }, { d: K((m + 1) % n), h: H((m + 1) % n), n: fn[((m + 1) % n) + 1], e: OUTER }]);
+      const fn = fanNormals(col), fc = fanColors(col);
+      const m1 = (m: number) => ((m + 1) % n) + 1;
+      for (let m = 0; m < n; m++) tris.push([{ d: c, h: cc.fan[0], n: fn[0], c: fc[0], e: 0 }, { d: K(m), h: H(m), n: fn[m + 1], c: fc[m + 1], e: OUTER }, { d: K((m + 1) % n), h: H((m + 1) % n), n: fn[m1(m)], c: fc[m1(m)], e: OUTER }]);
       let lo = Infinity, hi = -Infinity;
       for (const x of [col, ...nb]) {
         const xc = column(x);
@@ -230,8 +248,7 @@ function meshFar(here: V3, inner: number, outer: number, origin: V3, FAR_STEP: n
       if (!v) {
         const p = lattice(f, i, j, N - i - j);
         const r = BOTTOM + SEA + height(p) - sink;
-        const rgb = BLOCK_COLORS[columnAt(p).dark ? DARK_REGOLITH : LIGHT_REGOLITH];
-        v = [at(p, r), rgb];
+        v = [at(p, r), groundColor(p, FAR_STEP < 8)];
         cache.set(kk, v);
       }
       return v;
@@ -241,35 +258,35 @@ function meshFar(here: V3, inner: number, outer: number, origin: V3, FAR_STEP: n
       return d >= inner && d <= outer;
     };
     // First the triangles, then smooth normals summed at each shared vertex.
-    const list: [number, number, number, V3][] = [];
+    const list: [number, number, number][] = [];
     const vn = new Map<number, V3>();
     const key = (i: number, j: number) => i * (N + 1) + j;
-    const face = (a: number, bb: number, c: number, rgb: V3) => {
+    const face = (a: number, bb: number, c: number) => {
       const pa = cache.get(a)![0], pb = cache.get(bb)![0], pc = cache.get(c)![0];
       let cr = cross(sub(pb, pa), sub(pc, pa));
       if (dot(cr, pa) < 0) cr = [-cr[0], -cr[1], -cr[2]];
       for (const k of [a, bb, c]) { const s0 = vn.get(k) ?? [0, 0, 0]; vn.set(k, [s0[0] + cr[0], s0[1] + cr[1], s0[2] + cr[2]]); }
-      list.push([a, bb, c, rgb]);
+      list.push([a, bb, c]);
     };
     for (let i = 0; i < N; i += FAR_STEP)
       for (let j = 0; i + j < N; j += FAR_STEP) {
         const ci = Math.min(N, i + FAR_STEP / 3), cj = Math.min(N - ci, j + FAR_STEP / 3);
         if (!near(Math.round(ci), Math.round(cj))) continue;
-        const [, c0] = vert(i, j);
-        vert(i + FAR_STEP, j); vert(i, j + FAR_STEP);
-        face(key(i, j), key(i + FAR_STEP, j), key(i, j + FAR_STEP), c0);
+        vert(i, j); vert(i + FAR_STEP, j); vert(i, j + FAR_STEP);
+        face(key(i, j), key(i + FAR_STEP, j), key(i, j + FAR_STEP));
         if (i + j + 2 * FAR_STEP <= N) {
           vert(i + FAR_STEP, j + FAR_STEP);
-          face(key(i + FAR_STEP, j), key(i + FAR_STEP, j + FAR_STEP), key(i, j + FAR_STEP), c0);
+          face(key(i + FAR_STEP, j), key(i + FAR_STEP, j + FAR_STEP), key(i, j + FAR_STEP));
         }
       }
-    for (const [a, bb, c, rgb] of list) {
-      b.block = rgb === BLOCK_COLORS[DARK_REGOLITH] ? DARK_REGOLITH : LIGHT_REGOLITH;
+    b.block = 1;
+    for (const [a, bb, c] of list) {
       const v = [a, bb, c].map((k) => cache.get(k)![0]);
       const ns = [a, bb, c].map((k) => norm(vn.get(k)!));
+      const cs = [a, bb, c].map((k) => cache.get(k)![1]);
       const fnr = cross(sub(v[1], v[0]), sub(v[2], v[0]));
-      if (dot(fnr, v[0]) < 0) b.tri3([v[0], v[2], v[1]], [ns[0], ns[2], ns[1]], NO_EDGES, rgb);
-      else b.tri3(v, ns, NO_EDGES, rgb);
+      if (dot(fnr, v[0]) < 0) b.tri3([v[0], v[2], v[1]], [ns[0], ns[2], ns[1]], NO_EDGES, [cs[0], cs[2], cs[1]]);
+      else b.tri3(v, ns, NO_EDGES, cs);
     }
   }
   return b.out();

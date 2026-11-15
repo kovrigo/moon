@@ -103,17 +103,34 @@ export interface Column {
 // Surface height in layers (fractional) for a unit direction.
 export const surfaceHeight = (p: V3) => SEA + height(p);
 
+const mareAt = (p: V3, q: V3) => noise(q[0] / 500, q[1] / 500, q[2] / 500, 9) + 0.9 * Math.exp(-((arc(p, DARK_PATCH) / 55) ** 2));
+const iceAt = (q: V3) => noise(q[0] / 9, q[1] / 9, q[2] / 9, 3);
+const iceGround = (p: V3) => arc(p, SOUTH) / CRATER_RADIUS < 0.8 && arc(p, SHIP) > 10;
+
 export function columnAt(p: V3): Omit<Column, "fan" | "dirs" | "s" | "sc"> & { h: number } {
   const q: V3 = [p[0] * R0, p[1] * R0, p[2] * R0];
-  const mare = noise(q[0] / 500, q[1] / 500, q[2] / 500, 9) + 0.9 * Math.exp(-((arc(p, DARK_PATCH) / 55) ** 2));
-  const inCrater = arc(p, SOUTH) / CRATER_RADIUS;
   return {
     h: surfaceHeight(p),
     rego: 2 + Math.floor(2 * (noise(q[0] / 30, q[1] / 30, q[2] / 30, 5) + 1)),
-    dark: mare > 0.5,
-    iceTop: inCrater < 0.8 && arc(p, SHIP) > 10 && noise(q[0] / 9, q[1] / 9, q[2] / 9, 3) > 0.1,
-    iceBelow: inCrater < 0.7,
+    dark: mareAt(p, q) > 0.5,
+    iceTop: iceGround(p) && iceAt(q) > 0.1,
+    iceBelow: arc(p, SOUTH) / CRATER_RADIUS < 0.7,
   };
+}
+
+// The colour of untouched ground at a point. It follows the same maps as the blocks but blends
+// smoothly between them, so dark plains and ice show as soft patches, not as hexagons.
+// `fine` false leaves out the small ice patches and uses their average: distant ground shows
+// only large forms.
+export function groundColor(p: V3, fine = true): V3 {
+  const q: V3 = [p[0] * R0, p[1] * R0, p[2] * R0];
+  const k = smooth(0.35, 0.65, mareAt(p, q));
+  const L = BLOCK_COLORS[LIGHT_REGOLITH], D = BLOCK_COLORS[DARK_REGOLITH], I = BLOCK_COLORS[ICE];
+  const c: V3 = [L[0] + (D[0] - L[0]) * k, L[1] + (D[1] - L[1]) * k, L[2] + (D[2] - L[2]) * k];
+  const inCrater = arc(p, SOUTH) / CRATER_RADIUS;
+  const where = (1 - smooth(0.72, 0.8, inCrater)) * smooth(10, 12, arc(p, SHIP));
+  const ice = where * (fine ? smooth(0.02, 0.18, iceAt(q)) : 0.4);
+  return [c[0] + (I[0] - c[0]) * ice, c[1] + (I[1] - c[1]) * ice, c[2] + (I[2] - c[2]) * ice];
 }
 
 // Corner heights, shared by the three columns that meet there, so they match exactly.

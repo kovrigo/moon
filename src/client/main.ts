@@ -25,7 +25,7 @@ const SAVE_KEY = "moon-step1-v3"; // v3: smooth ground
 // 1 km away fit on screen, as an eye adapted to the dark would see them.
 const FLASH_DECAY = 0.6, FLASH_FAR = 0.2;
 // Shift+F: lamp power. Full is half the first version's power; reach shrinks with it.
-const POWER = [{ name: "full", k: 0.5 }, { name: "low", k: 0.2 }, { name: "very low", k: 0.05 }];
+const POWER = [{ name: "full", k: 0.5 }, { name: "low", k: 0.2 }, { name: "very low", k: 0.1 }];
 const reachOf = (mode: { reach: number }, k: number) => mode.reach * k ** (1 / FLASH_DECAY);
 const FLASH = [
   { name: "off", angle: 0.42, penumbra: 0.35, reach: 0 },

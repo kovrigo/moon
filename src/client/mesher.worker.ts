@@ -10,16 +10,19 @@ class Buf {
   pos: number[] = [];
   nor: number[] = [];
   col: number[] = [];
+  blk: number[] = [];
+  block = 0; // the kind of block the next triangles belong to, for the shader's textures
   constructor(readonly o: V3) {}
   tri(a: V3, b: V3, c: V3, n: V3, rgb: V3) {
     for (const v of [a, b, c]) {
       this.pos.push(v[0] - this.o[0], v[1] - this.o[1], v[2] - this.o[2]);
       this.nor.push(n[0], n[1], n[2]);
       this.col.push(rgb[0], rgb[1], rgb[2]);
+      this.blk.push(this.block);
     }
   }
   out() {
-    return { pos: new Float32Array(this.pos), nor: new Float32Array(this.nor), col: new Float32Array(this.col) };
+    return { pos: new Float32Array(this.pos), nor: new Float32Array(this.nor), col: new Float32Array(this.col), blk: new Float32Array(this.blk) };
   }
 }
 
@@ -99,7 +102,9 @@ function meshChunk(f: number, ci: number, cj: number, origin: V3) {
         const rgbL = tint(world.get(col, l), col, l), rgbU = tint(world.get(col, l + 1), col, l + 1);
         // The smooth surface inside this cell.
         // No per-cell tint on it: that would draw contour lines.
-        if (l >= lo && fl === GROUND) for (const t of tris) emit(b, clip(clip(t, l, true), l + 1, false), c, BLOCK_COLORS[world.get(col, l)]);
+        const bl = world.get(col, l), bu = world.get(col, l + 1);
+        b.block = bl;
+        if (l >= lo && fl === GROUND) for (const t of tris) emit(b, clip(clip(t, l, true), l + 1, false), c, BLOCK_COLORS[bl]);
         // The flat boundary between this cell and the one above.
         const L = l + 1;
         const region = (above: boolean) => tris.map((t) => clip(t, L, above));
@@ -111,7 +116,9 @@ function meshChunk(f: number, ci: number, cj: number, origin: V3) {
           fl === GROUND && fu === FULL ? { polys: region(false), want: down, rgb: rgbU } :
           fl === EMPTY && fu === FULL ? { polys: whole, want: down, rgb: rgbU } :
           fl === EMPTY && fu === GROUND ? { polys: region(true), want: down, rgb: rgbU } : null;
+        b.block = face?.rgb === rgbU ? bu : bl;
         if (face) for (const p of face.polys) emit(b, p, face.want, face.rgb, L);
+        b.block = bl;
         if (l < lo || fl === EMPTY) continue;
         // Sides toward each neighbour, where this cell holds more than the neighbour's cell.
         for (let m = 0; m < n; m++) {
@@ -172,6 +179,7 @@ function meshFar(here: V3, inner: number, outer: number, origin: V3) {
         const ci = Math.min(N, i + FAR_STEP / 3), cj = Math.min(N - ci, j + FAR_STEP / 3);
         if (!near(Math.round(ci), Math.round(cj))) continue;
         const [p0, c0] = vert(i, j), [p1] = vert(i + FAR_STEP, j), [p2] = vert(i, j + FAR_STEP);
+        b.block = c0 === BLOCK_COLORS[DARK_REGOLITH] ? DARK_REGOLITH : LIGHT_REGOLITH;
         tri(b, p0, p1, p2, c0);
         if (i + j + 2 * FAR_STEP <= N) {
           const [p3] = vert(i + FAR_STEP, j + FAR_STEP);
@@ -194,9 +202,9 @@ self.onmessage = (e: MessageEvent) => {
     for (const [k, block] of m.list as [number, number][]) world.set(Math.floor(k / LAYERS), k % LAYERS, block);
   } else if (m.t === "chunk") {
     const out = meshChunk(m.f, m.ci, m.cj, m.origin);
-    (self as unknown as Worker).postMessage({ t: "chunk", id: m.id, key: m.key, ...out }, [out.pos.buffer, out.nor.buffer, out.col.buffer]);
+    (self as unknown as Worker).postMessage({ t: "chunk", id: m.id, key: m.key, ...out }, [out.pos.buffer, out.nor.buffer, out.col.buffer, out.blk.buffer]);
   } else if (m.t === "far") {
     const out = meshFar(m.here, m.inner, m.outer, m.origin);
-    (self as unknown as Worker).postMessage({ t: "far", id: m.id, ...out }, [out.pos.buffer, out.nor.buffer, out.col.buffer]);
+    (self as unknown as Worker).postMessage({ t: "far", id: m.id, ...out }, [out.pos.buffer, out.nor.buffer, out.col.buffer, out.blk.buffer]);
   }
 };

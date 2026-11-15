@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { BOTTOM, FACE_CENTRES, N, R0, type V3, center, colId, corners, cross, decode, dot, isWall, lattice, locate, neighbors, norm } from "../sim/grid";
 import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_PATCH, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEAK, ROCK, SHIP, column, fromSouthPole, slopeIn, surfaceHeight } from "../sim/terrain";
 import { FULL, GROUND, World, key } from "../sim/world";
+import { STYLES, comicPass, styleTerrain, styleUniform } from "./styles";
 
 const CHUNK = 16;
 const VIEW = Number(new URLSearchParams(location.hash.slice(1)).get("view")) || 170; // detailed terrain radius, metres
@@ -130,12 +131,13 @@ scene.add(sky);
 const world = new World();
 // Both sides cast shadows: with the sun on the horizon, back faces alone leave gaps.
 const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide });
+terrainMat.onBeforeCompile = styleTerrain;
 // Coarse terrain: the shader cuts a hole round the player where the detailed chunks are.
 // It also casts shadows: with the sun near the horizon, a shadow can come from a kilometre away.
 const farMat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide });
 const farDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
 const farUniforms = { uCenter: { value: new THREE.Vector3() }, uHole: { value: VIEW - 8 } };
-farMat.onBeforeCompile = farDepth.onBeforeCompile = (sh) => {
+const cutHole = (sh: THREE.WebGLProgramParametersWithUniforms) => {
   Object.assign(sh.uniforms, farUniforms);
   sh.vertexShader = sh.vertexShader
     .replace("#include <common>", "#include <common>\nvarying vec3 vWorld;")
@@ -144,6 +146,8 @@ farMat.onBeforeCompile = farDepth.onBeforeCompile = (sh) => {
     .replace("#include <common>", "#include <common>\nvarying vec3 vWorld;\nuniform vec3 uCenter;\nuniform float uHole;")
     .replace("void main() {", "void main() {\n  if (distance(vWorld, uCenter) < uHole) discard;");
 };
+farDepth.onBeforeCompile = cutHole;
+farMat.onBeforeCompile = (sh) => { cutHole(sh); styleTerrain(sh); };
 const workers: Worker[] = [];
 const busy: number[] = [];
 const WORKERS = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
@@ -196,7 +200,7 @@ function pump(here: V3) {
 let farMesh: THREE.Mesh | undefined;
 let farAt: V3 | null = null;
 let farPending = false;
-function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Float32Array; nor: Float32Array; col: Float32Array }) {
+function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Float32Array; nor: Float32Array; col: Float32Array; blk: Float32Array }) {
   busy[w]--;
   if (m.t === "far") {
     farPending = false;
@@ -219,11 +223,12 @@ function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Floa
   c.mesh.castShadow = c.mesh.receiveShadow = true;
   scene.add(c.mesh);
 }
-function geometry(m: { pos: Float32Array; nor: Float32Array; col: Float32Array }) {
+function geometry(m: { pos: Float32Array; nor: Float32Array; col: Float32Array; blk: Float32Array }) {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(m.pos, 3));
   g.setAttribute("normal", new THREE.BufferAttribute(m.nor, 3));
   g.setAttribute("color", new THREE.BufferAttribute(m.col, 3));
+  g.setAttribute("block", new THREE.BufferAttribute(m.blk, 1));
   g.computeBoundingSphere();
   return g;
 }
@@ -332,7 +337,11 @@ const limbs: Record<"armL" | "armR" | "legL" | "legR", THREE.Group> = {} as neve
   limb("armR", -0.3, 1.4, 0.075, 0.45, glove());
   limb("legL", 0.12, 0.92, 0.1, 0.7, boot());
   limb("legR", -0.12, 0.92, 0.1, 0.7, boot());
-  suit.traverse((o) => { o.castShadow = o.receiveShadow = true; });
+  suit.traverse((o) => {
+    o.castShadow = o.receiveShadow = true;
+    // The lamp sits on the helmet: the suit casts no shadow in its own beam.
+    o.onBeforeShadow = (_r, obj, _c, shadowCamera) => { if (shadowCamera === flashlight.shadow.camera) obj.modelViewMatrix.makeScale(0, 0, 0); };
+  });
   suit.visible = false;
   scene.add(suit);
 }
@@ -474,6 +483,12 @@ addEventListener("mousedown", (e) => {
 });
 addEventListener("mouseup", (e) => { if (e.button === 0) holding = false; });
 addEventListener("keydown", (e) => {
+  // Test tool: Ctrl+1..3 (or Alt+1..3) switch the look of the ground.
+  if ((e.ctrlKey || e.altKey) && ["Digit1", "Digit2", "Digit3"].includes(e.code)) {
+    e.preventDefault();
+    setStyle(Number(e.code.slice(5)) - 1);
+    return;
+  }
   keys.add(e.code);
   if (["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyQ", "KeyT"].includes(e.code)) route = [];
   if (e.code.startsWith("Digit") && e.code !== "Digit0") selected = Number(e.code.slice(5)) - 1;
@@ -862,6 +877,23 @@ function hud(lit: boolean) {
   $("target").textContent = target ? BLOCK_NAMES[world.get(target.col, target.layer)] : "";
 }
 
+// ---------- looks ----------
+let comic: ReturnType<typeof comicPass> | null = null;
+function setStyle(v: number) {
+  styleUniform.value = v;
+  if (v === 2 && !comic) comic = comicPass(renderer, camera.far);
+  try { localStorage.setItem("moon-style", String(v)); } catch { /* storage blocked */ }
+  toast = `Look: ${STYLES[v]}`;
+  toastTime = 2;
+}
+{
+  let v = 0;
+  try { v = Number(localStorage.getItem("moon-style") ?? 0) || 0; } catch { /* storage blocked */ }
+  if (view.has("style")) v = Number(view.get("style"));
+  setStyle(Math.min(2, Math.max(0, v)));
+  toastTime = 0;
+}
+
 // ---------- main loop ----------
 let last = performance.now();
 let chunkTimer = 0, sunTimer = 0, lit = false, faintTimer = 0;
@@ -942,7 +974,8 @@ function frame(now: number) {
   if (chunkTimer <= 0) { chunkTimer = 0.4; updateChunks(up); }
   pump(up);
   hud(lit);
-  renderer.render(scene, camera);
+  if (styleUniform.value === 2 && comic) comic.render(scene, camera);
+  else renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

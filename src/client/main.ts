@@ -318,7 +318,8 @@ const shipBase = BOTTOM + surfaceHeight(SHIP);
 
 // ---------- hands ----------
 // The suit's arms at the bottom of the view, as in first-person block games. They are drawn
-// after the world, over a cleared depth buffer, so they never sink into a wall.
+// after the world without a depth test, so they never sink into a wall; they still write
+// depth, which the ink passes read for outlines.
 const handScene = new THREE.Scene();
 const hands = new THREE.Group();
 const handSun = new THREE.DirectionalLight(0xfff6e8, 0);
@@ -326,8 +327,8 @@ const handLamp = new THREE.PointLight(0xfff1d6, 0, 3, 1);
 handScene.add(hands, handSun, handLamp, new THREE.AmbientLight(0x8899bb, 0.06));
 const arms: THREE.Group[] = [];
 {
-  const white = new THREE.MeshLambertMaterial({ color: 0xe9e9e4 });
-  const grey = new THREE.MeshLambertMaterial({ color: 0x8a8d92 });
+  const white = new THREE.MeshLambertMaterial({ color: 0xe9e9e4, depthTest: false });
+  const grey = new THREE.MeshLambertMaterial({ color: 0x8a8d92, depthTest: false });
   for (const side of [1, -1]) {
     const arm = new THREE.Group();
     const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.42, 4, 12), white);
@@ -975,7 +976,6 @@ function frame(now: number) {
   const draw = () => {
     renderer.render(scene, camera);
     renderer.autoClear = false;
-    renderer.clearDepth();
     renderer.render(handScene, camera);
     renderer.autoClear = true;
   };

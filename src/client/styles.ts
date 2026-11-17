@@ -36,12 +36,12 @@ float texel(ivec2 t, float blk, int side) {
   }
   if (blk > 2.5) { // rock: cobbles in four shades
     float n = tnoise(vec2(t) / 3.0, 11 + side);
-    return 0.76 + 0.12 * floor(n * 4.0) + 0.06 * (r - 0.5);
+    return 0.7 + 0.16 * floor(n * 4.0) + 0.08 * (r - 0.5);
   }
   // regolith: fine grey dust with dark and light grains
-  float v = 0.95 + 0.1 * floor(tnoise(vec2(t) / 2.5, 3 + side) * 3.0) / 2.0;
-  if (r > 0.93) v = 0.74;
-  else if (r < 0.05) v = 1.12;
+  float v = 0.88 + 0.24 * floor(tnoise(vec2(t) / 2.5, 3 + side) * 3.0) / 2.0;
+  if (r > 0.92) v = 0.68;
+  else if (r < 0.06) v = 1.16;
   return v;
 }
 `;
@@ -81,16 +81,16 @@ export function styleTerrain(sh: THREE.WebGLProgramParametersWithUniforms) {
     .replace(
       "#include <opaque_fragment>",
       `// Fill light in the shadows, from the Earth and the bright ground round about.
-  outgoingLight += diffuseColor.rgb * (uStyle == 2 ? vec3(0.05, 0.06, 0.09) : vec3(0.012, 0.014, 0.02));
+  outgoingLight += diffuseColor.rgb * (uStyle == 2 ? vec3(0.05, 0.06, 0.09) : vec3(0.022, 0.024, 0.03));
   if (uStyle == 1) {
     // Three flat tones near by; far away the light stays smooth, so it shows large forms.
     float base = max(dot(diffuseColor.rgb, vec3(0.333)), 1e-3);
     float s = dot(outgoingLight, vec3(0.333)) / base;
-    float q = s < 0.02 ? 0.06 : s < 0.25 ? 0.3 : 1.0;
+    float q = s < 0.03 ? 0.16 : s < 0.25 ? 0.45 : 1.0;
     q = mix(q, s, smoothstep(80.0, 200.0, length(vViewPosition)));
     outgoingLight = diffuseColor.rgb * q;
     // Block borders in ink on mined and placed cells.
-    float line = (1.0 - smoothstep(0.0, 1.4 * fwidth(de), de)) * nearBy;
+    float line = (1.0 - smoothstep(1.2 * fwidth(de), 2.4 * fwidth(de), de)) * nearBy;
     outgoingLight = mix(outgoingLight, vec3(0.02, 0.02, 0.03), natural ? 0.0 : line);
   }
   #include <opaque_fragment>`,

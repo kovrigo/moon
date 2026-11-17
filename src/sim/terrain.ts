@@ -1,5 +1,5 @@
 // Terrain generated from the seed: untouched cells are never stored.
-import { BOTTOM, LAYERS, R0, SEA, type V3, center, cross, dot, neighbors, norm } from "./grid";
+import { BOTTOM, LAYERS, R0, SEA, type V3, center, corner, cross, dot, norm } from "./grid";
 
 export const AIR = 0, LIGHT_REGOLITH = 1, DARK_REGOLITH = 2, ROCK = 3, ICE = 4;
 export const BLOCK_NAMES = ["Air", "Light regolith", "Dark regolith", "Rock", "Ice"];
@@ -86,9 +86,9 @@ export function height(p: V3): number {
   return flat > 0 ? h + (SHIP_FLOOR + 0.5 - h) * flat : h;
 }
 
-// Natural ground is a smooth surface, not stacked blocks. Each column's surface is a fan of six
-// (five round a pentagon) flat triangles from the column centre to its corners. Neighbours share
-// the corner heights, so the surface has no steps. Only mined or placed cells show hexagon sides.
+// Natural ground is a smooth surface, not stacked blocks. Each column's surface is a fan of four
+// flat triangles from the column centre to its corners. Neighbours share
+// the corner heights, so the surface has no steps. Only mined or placed cells show block sides.
 export interface Column {
   s: number; // first layer with no ground at all
   sc: number; // first layer above the surface at the centre: depth for block kinds counts from here
@@ -119,7 +119,7 @@ export function columnAt(p: V3): Omit<Column, "fan" | "dirs" | "s" | "sc"> & { h
 }
 
 // The colour of untouched ground at a point. It follows the same maps as the blocks but blends
-// smoothly between them, so dark plains and ice show as soft patches, not as hexagons.
+// smoothly between them, so dark plains and ice show as soft patches, not as squares.
 // `fine` false leaves out the small ice patches and uses their average: distant ground shows
 // only large forms.
 export function groundColor(p: V3, fine = true): V3 {
@@ -133,15 +133,14 @@ export function groundColor(p: V3, fine = true): V3 {
   return [c[0] + (I[0] - c[0]) * ice, c[1] + (I[1] - c[1]) * ice, c[2] + (I[2] - c[2]) * ice];
 }
 
-// Corner heights, shared by the three columns that meet there, so they match exactly.
-const cornerCache = new Map<string, number>();
-function cornerHeight(a: number, b: number, c: number, p: V3): number {
-  const k = a < b ? (b < c ? `${a},${b},${c}` : a < c ? `${a},${c},${b}` : `${c},${a},${b}`) : a < c ? `${b},${a},${c}` : b < c ? `${b},${c},${a}` : `${c},${b},${a}`;
-  let h = cornerCache.get(k);
+// Corner heights, shared by every column that meets there, so they match exactly.
+const cornerCache = new Map<number, number>();
+function cornerHeight(key: number, p: V3): number {
+  let h = cornerCache.get(key);
   if (h === undefined) {
     if (cornerCache.size > 400000) cornerCache.clear();
     h = surfaceHeight(p);
-    cornerCache.set(k, h);
+    cornerCache.set(key, h);
   }
   return h;
 }
@@ -153,17 +152,15 @@ export function column(col: number): Column {
     if (cache.size > 150000) cache.clear();
     const ctr = center(col);
     const base = columnAt(ctr);
-    const nb = neighbors(col);
-    const n = nb.length;
+    const n = 4;
     const fan = new Float64Array(n + 1), dirs = new Float64Array(3 * (n + 1));
     fan[0] = base.h;
     dirs.set(ctr, 0);
     let max = base.h;
     for (let m = 0; m < n; m++) {
-      const a = center(nb[m]), b = center(nb[(m + 1) % n]);
-      const k = norm([ctr[0] + a[0] + b[0], ctr[1] + a[1] + b[1], ctr[2] + a[2] + b[2]]);
-      dirs.set(k, 3 * (m + 1));
-      fan[m + 1] = cornerHeight(col, nb[m], nb[(m + 1) % n], k);
+      const k = corner(col, m);
+      dirs.set(k.dir, 3 * (m + 1));
+      fan[m + 1] = cornerHeight(k.key, k.dir);
       max = Math.max(max, fan[m + 1]);
     }
     const clampL = (l: number) => Math.min(LAYERS - 5, Math.max(5, l));
@@ -175,7 +172,7 @@ export function column(col: number): Column {
 }
 
 // Where a direction falls in a column's fan: triangle m (centre, corner m, corner m+1) and its
-// barycentric weights. Points just outside the hexagon extend the nearest triangle.
+// barycentric weights. Points just outside the cell extend the nearest triangle.
 export function fanSpot(c: Column, p: V3): { m: number; w0: number; w1: number; w2: number } {
   const d = c.dirs, n = c.fan.length - 1;
   const cx = d[0], cy = d[1], cz = d[2];

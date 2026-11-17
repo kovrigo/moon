@@ -1,5 +1,5 @@
 // The world: terrain plus the cells players changed. Only changes are stored.
-import { BOTTOM, LAYERS, type V3, isWall, locate, norm } from "./grid";
+import { BOTTOM, LAYERS, type V3, locate, norm } from "./grid";
 import { AIR, ROCK, column, surfaceIn, terrainBlock } from "./terrain";
 
 // What fills a cell: nothing, natural ground up to the smooth surface, or a whole block.

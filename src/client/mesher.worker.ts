@@ -1,5 +1,5 @@
 // Builds chunk meshes off the main thread. Holds its own copy of the edits.
-import { BOTTOM, FACE_CENTRES, LAYERS, N, R0, SEA, type V3, canonical, center, colId, corners, cross, dot, lattice, neighbors, norm } from "../sim/grid";
+import { BOTTOM, FACE_AXES, FACE_CENTRES, FACE_RADIUS, LAYERS, N, R0, SEA, type V3, center, colId, cross, diagonal, dot, gridAt, gridPoint, neighbors, norm } from "../sim/grid";
 import { BLOCK_COLORS, column, groundColor, height } from "../sim/terrain";
 import { EMPTY, FULL, GROUND, World } from "../sim/world";
 
@@ -13,12 +13,19 @@ class Buf {
   col: number[] = [];
   blk: number[] = [];
   edg: number[] = [];
+  tex: number[] = [];
   block = 0; // the kind of block the next triangles belong to, for the shader's textures
-  constructor(readonly o: V3) {}
+  // Texture coordinates of the next triangle, in cells, and which way it faces: 0 up, 1 toward
+  // ±u, 2 toward ±v, 3 down, 4 none (far terrain).
+  texOf: (v: V3, kind: number) => [number, number] = () => [0, 0];
+  constructor(readonly o: V3, readonly face = -1) {}
   // Per-vertex normals, and per-vertex edge weights: component k falls to 0 at the edge facing
   // vertex k when that edge is a border to draw, and stays 1 otherwise. One colour, or one per vertex.
   tri3(v: V3[], n: V3[], e: V3[], color: V3 | V3[]) {
+    const kind = this.face < 0 ? 4 : facing(this.face, v);
     for (let i = 0; i < 3; i++) {
+      const t = kind === 4 ? [0, 0] : this.texOf(v[i], kind);
+      this.tex.push(t[0], t[1], kind);
       const rgb = Array.isArray(color[0]) ? (color as V3[])[i] : (color as V3);
       this.pos.push(v[i][0] - this.o[0], v[i][1] - this.o[1], v[i][2] - this.o[2]);
       this.nor.push(n[i][0], n[i][1], n[i][2]);
@@ -28,8 +35,24 @@ class Buf {
     }
   }
   out() {
-    return { pos: new Float32Array(this.pos), nor: new Float32Array(this.nor), col: new Float32Array(this.col), blk: new Float32Array(this.blk), edg: new Float32Array(this.edg) };
+    return { pos: new Float32Array(this.pos), nor: new Float32Array(this.nor), col: new Float32Array(this.col), blk: new Float32Array(this.blk), edg: new Float32Array(this.edg), tex: new Float32Array(this.tex) };
   }
+}
+
+// Which way a triangle faces, as a block face would: up, toward the face's u or v axis, or down.
+function facing(f: number, v: V3[]): number {
+  const cr = cross(sub(v[1], v[0]), sub(v[2], v[0]));
+  const up = norm(v[0]), [, u, w] = FACE_AXES[f];
+  const a = Math.abs(dot(cr, up)), b = Math.abs(dot(cr, u) - dot(u, up) * dot(cr, up)), c = Math.abs(dot(cr, w) - dot(w, up) * dot(cr, up));
+  if (a >= b && a >= c) return dot(cr, up) >= 0 ? 0 : 3;
+  return b >= c ? 1 : 2;
+}
+// Texture coordinates on a chunk's face: grid position across, height up the sides.
+function texOn(f: number) {
+  return (v: V3, kind: number): [number, number] => {
+    const [x, y] = gridAt(norm(v), f);
+    return kind === 1 ? [y, Math.hypot(v[0], v[1], v[2]) - BOTTOM] : kind === 2 ? [x, Math.hypot(v[0], v[1], v[2]) - BOTTOM] : [x, y];
+  };
 }
 
 const NO_EDGES: V3[] = [[1, 1, 1], [1, 1, 1], [1, 1, 1]];
@@ -45,7 +68,7 @@ function tint(block: number, col: number, layer: number): V3 {
 }
 
 // A polygon point: direction, height in layers, an optional smooth normal and ground colour,
-// and flags: OUTER on the hexagon's rim, CLIPPED made by the last clip.
+// and flags: OUTER on the cell's rim, CLIPPED made by the last clip.
 type Pt = { d: V3; h: number; n?: V3; c?: V3; e?: number };
 const OUTER = 1, CLIPPED = 2;
 const lerp3 = (a: V3, b: V3, t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
@@ -122,7 +145,8 @@ function fanNormals(col: number): V3[] {
   for (let m = 0; m < n; m++) {
     const k: V3 = [cc.dirs[3 * (m + 1)], cc.dirs[3 * (m + 1) + 1], cc.dirs[3 * (m + 1) + 2]];
     let s: V3 = add(tri(col, (m + n - 1) % n), tri(col, m));
-    for (const x of [nb[m], nb[(m + 1) % n]]) {
+    const dg = diagonal(col, m);
+    for (const x of dg < 0 ? [nb[m], nb[(m + 1) % n]] : [nb[m], nb[(m + 1) % n], dg]) {
       const xc = column(x), xn = xc.fan.length - 1;
       let j = 0, best = -2;
       for (let q = 0; q < xn; q++) {
@@ -150,13 +174,11 @@ function fanColors(col: number): V3[] {
 }
 
 function meshChunk(f: number, ci: number, cj: number, origin: V3) {
-  const b = new Buf(origin);
-  for (let i = ci * CHUNK; i < (ci + 1) * CHUNK; i++)
-    for (let j = cj * CHUNK; j < (cj + 1) * CHUNK; j++) {
-      if (i + j > N) continue;
-      const k = N - i - j;
+  const b = new Buf(origin, f);
+  b.texOf = texOn(f);
+  for (let i = ci * CHUNK; i < Math.min(N, (ci + 1) * CHUNK); i++)
+    for (let j = cj * CHUNK; j < Math.min(N, (cj + 1) * CHUNK); j++) {
       const col = colId(f, i, j);
-      if (canonical(f, i, j, k) !== col) continue;
       const nb = neighbors(col);
       const c = center(col);
       const cc = column(col);
@@ -190,7 +212,7 @@ function meshChunk(f: number, ci: number, cj: number, origin: V3) {
         // The flat boundary between this cell and the one above.
         const L = l + 1;
         const region = (above: boolean) => tris.map((t) => clip(t, L, above));
-        const whole = [hexagon(K, n)];
+        const whole = [outline(K, n)];
         const face =
           fl === FULL && fu === EMPTY ? { polys: whole, want: c, rgb: rgbL } :
           fl === FULL && fu === GROUND ? { polys: region(false), want: c, rgb: rgbL } :
@@ -200,7 +222,7 @@ function meshChunk(f: number, ci: number, cj: number, origin: V3) {
           fl === EMPTY && fu === GROUND ? { polys: region(true), want: down, rgb: rgbU } : null;
         // Flat cuts and sides of mined or placed cells are marked with CUT, so the shader can tell them from natural ground.
         b.block = (face?.rgb === rgbU ? bu : bl) + CUT;
-        // Borders: the hexagon's rim, and the line where the cut meets the natural surface.
+        // Borders: the cell's rim, and the line where the cut meets the natural surface.
         if (face) for (const p of face.polys) emit(b, p, face.want, face.rgb, L, (i) => ((p[i].e ?? 0) & (p[(i + 1) % p.length].e ?? 0)) !== 0);
         b.block = bl + CUT;
         if (l < lo || fl === EMPTY) continue;
@@ -232,62 +254,48 @@ function meshChunk(f: number, ci: number, cj: number, origin: V3) {
   return b.out();
 }
 
-const hexagon = (K: (m: number) => V3, n: number): Pt[] => Array.from({ length: n }, (_, m) => ({ d: K(m), h: 0, e: OUTER }));
+const outline = (K: (m: number) => V3, n: number): Pt[] => Array.from({ length: n }, (_, m) => ({ d: K(m), h: 0, e: OUTER }));
 
 // Coarse terrain beyond the detailed chunks, so the view reaches the horizon.
 // `step` divides N exactly, so faces meet without gaps; `sink` lowers the ring under the finer one inside it.
 function meshFar(here: V3, inner: number, outer: number, origin: V3, FAR_STEP: number, sink: number) {
   const b = new Buf(origin);
-  const cosOuter = Math.cos(outer / R0 + 0.66); // 0.65 rad: face centre to its corners
-  for (let f = 0; f < 20; f++) {
+  const cosOuter = Math.cos(outer / R0 + FACE_RADIUS);
+  // Grid points by their shared key, so faces meet and normals run on across face edges.
+  const cache = new Map<number, [V3, V3]>();
+  const vn = new Map<number, V3>();
+  const list: [number, number, number][] = [];
+  const vert = (f: number, x: number, y: number): number => {
+    const { key, dir } = gridPoint(f, x, y);
+    if (!cache.has(key)) cache.set(key, [at(dir, BOTTOM + SEA + height(dir) - sink), groundColor(dir, FAR_STEP < 8)]);
+    return key;
+  };
+  const face = (a: number, bb: number, c: number) => {
+    const pa = cache.get(a)![0], pb = cache.get(bb)![0], pc = cache.get(c)![0];
+    let cr = cross(sub(pb, pa), sub(pc, pa));
+    if (dot(cr, pa) < 0) cr = [-cr[0], -cr[1], -cr[2]];
+    for (const k of [a, bb, c]) { const s0 = vn.get(k) ?? [0, 0, 0]; vn.set(k, [s0[0] + cr[0], s0[1] + cr[1], s0[2] + cr[2]]); }
+    list.push([a, bb, c]);
+  };
+  for (let f = 0; f < 6; f++) {
     if (dot(FACE_CENTRES[f], here) < cosOuter) continue;
-    const cache = new Map<number, [V3, V3]>();
-    const vert = (i: number, j: number): [V3, V3] => {
-      const kk = i * (N + 1) + j;
-      let v = cache.get(kk);
-      if (!v) {
-        const p = lattice(f, i, j, N - i - j);
-        const r = BOTTOM + SEA + height(p) - sink;
-        v = [at(p, r), groundColor(p, FAR_STEP < 8)];
-        cache.set(kk, v);
+    for (let x = 0; x < N; x += FAR_STEP)
+      for (let y = 0; y < N; y += FAR_STEP) {
+        const d = R0 * Math.acos(Math.min(1, dot(gridPoint(f, x + FAR_STEP / 2, y + FAR_STEP / 2).dir, here)));
+        if (d < inner || d > outer) continue;
+        const k00 = vert(f, x, y), k10 = vert(f, x + FAR_STEP, y), k11 = vert(f, x + FAR_STEP, y + FAR_STEP), k01 = vert(f, x, y + FAR_STEP);
+        face(k00, k10, k11);
+        face(k00, k11, k01);
       }
-      return v;
-    };
-    const near = (i: number, j: number) => {
-      const d = R0 * Math.acos(Math.min(1, dot(lattice(f, i, j, N - i - j), here)));
-      return d >= inner && d <= outer;
-    };
-    // First the triangles, then smooth normals summed at each shared vertex.
-    const list: [number, number, number][] = [];
-    const vn = new Map<number, V3>();
-    const key = (i: number, j: number) => i * (N + 1) + j;
-    const face = (a: number, bb: number, c: number) => {
-      const pa = cache.get(a)![0], pb = cache.get(bb)![0], pc = cache.get(c)![0];
-      let cr = cross(sub(pb, pa), sub(pc, pa));
-      if (dot(cr, pa) < 0) cr = [-cr[0], -cr[1], -cr[2]];
-      for (const k of [a, bb, c]) { const s0 = vn.get(k) ?? [0, 0, 0]; vn.set(k, [s0[0] + cr[0], s0[1] + cr[1], s0[2] + cr[2]]); }
-      list.push([a, bb, c]);
-    };
-    for (let i = 0; i < N; i += FAR_STEP)
-      for (let j = 0; i + j < N; j += FAR_STEP) {
-        const ci = Math.min(N, i + FAR_STEP / 3), cj = Math.min(N - ci, j + FAR_STEP / 3);
-        if (!near(Math.round(ci), Math.round(cj))) continue;
-        vert(i, j); vert(i + FAR_STEP, j); vert(i, j + FAR_STEP);
-        face(key(i, j), key(i + FAR_STEP, j), key(i, j + FAR_STEP));
-        if (i + j + 2 * FAR_STEP <= N) {
-          vert(i + FAR_STEP, j + FAR_STEP);
-          face(key(i + FAR_STEP, j), key(i + FAR_STEP, j + FAR_STEP), key(i, j + FAR_STEP));
-        }
-      }
-    b.block = 1;
-    for (const [a, bb, c] of list) {
-      const v = [a, bb, c].map((k) => cache.get(k)![0]);
-      const ns = [a, bb, c].map((k) => norm(vn.get(k)!));
-      const cs = [a, bb, c].map((k) => cache.get(k)![1]);
-      const fnr = cross(sub(v[1], v[0]), sub(v[2], v[0]));
-      if (dot(fnr, v[0]) < 0) b.tri3([v[0], v[2], v[1]], [ns[0], ns[2], ns[1]], NO_EDGES, [cs[0], cs[2], cs[1]]);
-      else b.tri3(v, ns, NO_EDGES, cs);
-    }
+  }
+  b.block = 1;
+  for (const [a, bb, c] of list) {
+    const v = [a, bb, c].map((k) => cache.get(k)![0]);
+    const ns = [a, bb, c].map((k) => norm(vn.get(k)!));
+    const cs = [a, bb, c].map((k) => cache.get(k)![1]);
+    const fnr = cross(sub(v[1], v[0]), sub(v[2], v[0]));
+    if (dot(fnr, v[0]) < 0) b.tri3([v[0], v[2], v[1]], [ns[0], ns[2], ns[1]], NO_EDGES, [cs[0], cs[2], cs[1]]);
+    else b.tri3(v, ns, NO_EDGES, cs);
   }
   return b.out();
 }
@@ -298,9 +306,9 @@ self.onmessage = (e: MessageEvent) => {
     for (const [k, block] of m.list as [number, number][]) world.set(Math.floor(k / LAYERS), k % LAYERS, block);
   } else if (m.t === "chunk") {
     const out = meshChunk(m.f, m.ci, m.cj, m.origin);
-    (self as unknown as Worker).postMessage({ t: "chunk", id: m.id, key: m.key, ...out }, [out.pos.buffer, out.nor.buffer, out.col.buffer, out.blk.buffer, out.edg.buffer]);
+    (self as unknown as Worker).postMessage({ t: "chunk", id: m.id, key: m.key, ...out }, [out.pos.buffer, out.nor.buffer, out.col.buffer, out.blk.buffer, out.edg.buffer, out.tex.buffer]);
   } else if (m.t === "far") {
     const out = meshFar(m.here, m.inner, m.outer, m.origin, m.step, m.sink);
-    (self as unknown as Worker).postMessage({ t: "far", id: m.id, ...out }, [out.pos.buffer, out.nor.buffer, out.col.buffer, out.blk.buffer, out.edg.buffer]);
+    (self as unknown as Worker).postMessage({ t: "far", id: m.id, ...out }, [out.pos.buffer, out.nor.buffer, out.col.buffer, out.blk.buffer, out.edg.buffer, out.tex.buffer]);
   }
 };

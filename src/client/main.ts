@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { BOTTOM, FACE_CENTRES, N, R0, type V3, center, colId, corners, cross, decode, dot, isWall, lattice, locate, neighbors, norm } from "../sim/grid";
+import { BOTTOM, FACE_CENTRES, FACE_RADIUS, N, R0, type V3, center, cross, decode, diagonal, dot, gridDir, locate, neighbors, norm } from "../sim/grid";
 import { AIR, BLOCK_COLORS, BLOCK_NAMES, DARK_PATCH, DARK_REGOLITH, ICE, LIGHT_REGOLITH, PEAK, ROCK, SHIP, column, fromSouthPole, slopeIn, surfaceHeight } from "../sim/terrain";
 import { FULL, GROUND, World, key } from "../sim/world";
 import { INKED, STYLES, comicPass, styleTerrain, styleUniform } from "./styles";
@@ -20,7 +20,7 @@ const REACH = 5;
 const COLLECT_TIME = 2;
 const EARTH: V3 = norm([1, 0, -0.03]);
 const SLOTS = [LIGHT_REGOLITH, DARK_REGOLITH, ROCK, ICE, 0, 0, 0, 0, 0];
-const SAVE_KEY = "moon-step1-v3"; // v3: smooth ground
+const SAVE_KEY = "moon-step1-v4"; // v4: square grid
 // Flashlight modes: reach is where the beam is still clearly visible on a wall facing you.
 // Light falls off gentler than the inverse square so that both the near ground and a wall
 // 1 km away fit on screen, as an eye adapted to the dark would see them.
@@ -142,7 +142,7 @@ terrainMat.onBeforeCompile = styleTerrain;
 const farCenter = { value: new THREE.Vector3() };
 const RINGS = [
   { step: 4, outer: 520, hole: VIEW - 8, sink: 0.3, rebuild: 80, worker: 1 },
-  { step: 11, outer: FAR, hole: 400, sink: 0.9, rebuild: 250, worker: 0 },
+  { step: 12, outer: FAR, hole: 400, sink: 0.9, rebuild: 250, worker: 0 },
 ].map((r) => {
   const uniforms = { uCenter: farCenter, uHole: { value: r.hole } };
   const cutHole = (sh: THREE.WebGLProgramParametersWithUniforms) => {
@@ -176,16 +176,13 @@ interface Chunk { f: number; ci: number; cj: number; origin: V3; mesh?: THREE.Me
 const chunks = new Map<string, Chunk>();
 const chunkKey = (f: number, ci: number, cj: number) => `${f},${ci},${cj}`;
 const faceChunkCentres: (V3[] | undefined)[] = [];
-const PER_SIDE = Math.ceil((N + 1) / CHUNK);
+const PER_SIDE = Math.ceil(N / CHUNK);
 function chunkCentres(f: number): V3[] {
   let list = faceChunkCentres[f];
   if (!list) {
     list = [];
     for (let ci = 0; ci < PER_SIDE; ci++)
-      for (let cj = 0; cj < PER_SIDE; cj++) {
-        const i = Math.min(N, ci * CHUNK + 8), j = Math.min(N - i, cj * CHUNK + 8);
-        list.push(ci * CHUNK + cj * CHUNK <= N ? lattice(f, i, j, N - i - j) : [0, 0, 0]);
-      }
+      for (let cj = 0; cj < PER_SIDE; cj++) list.push(gridDir(f, Math.min(N, ci * CHUNK + CHUNK / 2), Math.min(N, cj * CHUNK + CHUNK / 2)));
     faceChunkCentres[f] = list;
   }
   return list;
@@ -210,7 +207,7 @@ function pump(here: V3) {
   }
 }
 
-function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Float32Array; nor: Float32Array; col: Float32Array; blk: Float32Array; edg: Float32Array }) {
+function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Float32Array; nor: Float32Array; col: Float32Array; blk: Float32Array; edg: Float32Array; tex: Float32Array }) {
   busy[w]--;
   if (m.t === "far") {
     const ring = RINGS[m.id];
@@ -233,22 +230,23 @@ function onMeshed(w: number, m: { t: string; id: number; key?: string; pos: Floa
   c.mesh.castShadow = c.mesh.receiveShadow = true;
   scene.add(c.mesh);
 }
-function geometry(m: { pos: Float32Array; nor: Float32Array; col: Float32Array; blk: Float32Array; edg: Float32Array }) {
+function geometry(m: { pos: Float32Array; nor: Float32Array; col: Float32Array; blk: Float32Array; edg: Float32Array; tex: Float32Array }) {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(m.pos, 3));
   g.setAttribute("normal", new THREE.BufferAttribute(m.nor, 3));
   g.setAttribute("color", new THREE.BufferAttribute(m.col, 3));
   g.setAttribute("block", new THREE.BufferAttribute(m.blk, 1));
   g.setAttribute("edge", new THREE.BufferAttribute(m.edg, 3));
+  g.setAttribute("tex", new THREE.BufferAttribute(m.tex, 3));
   g.computeBoundingSphere();
   return g;
 }
 
 function updateChunks(here: V3) {
-  const reach = Math.cos(VIEW / R0 + 0.66);
+  const reach = Math.cos(VIEW / R0 + FACE_RADIUS);
   const keep = Math.cos((VIEW + 40) / R0);
   const want = Math.cos((VIEW + 12) / R0);
-  for (let f = 0; f < 20; f++) {
+  for (let f = 0; f < 6; f++) {
     if (dot(FACE_CENTRES[f], here) < reach) continue;
     const list = chunkCentres(f);
     for (let n = 0; n < list.length; n++) {
@@ -486,6 +484,12 @@ addEventListener("mousedown", (e) => {
 });
 addEventListener("mouseup", (e) => { if (e.button === 0) holding = false; });
 addEventListener("keydown", (e) => {
+  // Test tool: Ctrl+1..3 (or Alt+1..3) switch the look.
+  if ((e.ctrlKey || e.altKey) && /^Digit[1-3]$/.test(e.code)) {
+    e.preventDefault();
+    setStyle(Number(e.code.slice(5)) - 1);
+    return;
+  }
   keys.add(e.code);
   if (["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyQ", "KeyT"].includes(e.code)) route = [];
   if (e.code.startsWith("Digit") && e.code !== "Digit0") selected = Number(e.code.slice(5)) - 1;
@@ -525,7 +529,6 @@ function cast(eye: V3, dir: V3, reach: number): { hit: Cell | null; before: Cell
     const p = add(eye, dir, t);
     const d = norm(p);
     col = locate(d, col);
-    if (isWall(col)) return { hit: null, before: null };
     const h = len(p) - BOTTOM, layer = Math.floor(h);
     if (world.solidAt(col, d, h)) return { hit: { col, layer }, before };
     if (world.fill(col, layer) !== GROUND) before = { col, layer };
@@ -572,7 +575,7 @@ function place() {
 
 // ---------- auto walk (test tool) ----------
 // Right click on a cell out of reach: walk there the way robots will, from cell centre to cell
-// centre, turning only on a centre and only toward a hexagon side, jumping up ledges.
+// centre, turning only on a centre and only toward a cell side, jumping up ledges.
 interface Leg { col: number; h: number; jump: number; speed: number; started: boolean }
 let route: Leg[] = [];
 let legTime = 0;
@@ -580,7 +583,6 @@ const JUMP_HIGH = Math.sqrt(2 * GRAVITY * 2.55); // the same height as a held ju
 
 // The height you stand at in a column's centre, coming from height `near`; null if you cannot.
 function standAt(col: number, near: number): number | null {
-  if (isWall(col)) return null;
   const c = center(col);
   const g = ground(col, c, near + 2.6);
   if (g.down || g.top < near - 8) return null;
@@ -737,7 +739,6 @@ function ground(col: number, d: V3, h: number): { top: number; down: V3 | null }
 
 // Material in a neighbour column next to the player: too high to step onto, and below head height.
 function blocks(n: number, edge: V3, h: number): boolean {
-  if (isWall(n)) return true;
   for (let l = Math.floor(h); l < h + HEIGHT - 0.05; l++) {
     const t = world.fillTop(n, l, edge);
     if (t > l && t > h + STEP) return true;
@@ -782,7 +783,7 @@ function step(dt: number) {
   player.vel = add(vh, up, vr);
   let p = add(player.pos, player.vel, dt);
 
-  // Hexagon sides of mined and placed cells, and walls round the pentagons.
+  // Sides of mined and placed cells.
   let r = len(p);
   player.col = locate(norm(p), player.col);
   const h0 = r - BOTTOM;
@@ -805,6 +806,20 @@ function step(dt: number) {
       p = add(p, d, -pen);
       const vd = dot(player.vel, d);
       if (vd > 0) player.vel = add(player.vel, d, -vd);
+    }
+  }
+  // Corners of cells that touch this one only at a corner: keep the body's radius from them.
+  for (let m = 0; m < 4; m++) {
+    const dg = diagonal(player.col, m);
+    const k: V3 = [cd[3 * (m + 1)], cd[3 * (m + 1) + 1], cd[3 * (m + 1) + 2]];
+    if (dg < 0 || !blocks(dg, k, h0)) continue;
+    const off = tangent(add(p, scale(k, r), -1), norm(p));
+    const dist = len(off);
+    if (dist < RADIUS && dist > 1e-6) {
+      const d = scale(off, 1 / dist);
+      p = add(p, d, RADIUS - dist);
+      const vd = dot(player.vel, d);
+      if (vd < 0) player.vel = add(player.vel, d, -vd);
     }
   }
   // The ship's hull.
@@ -879,13 +894,20 @@ function hud(lit: boolean) {
 
 // ---------- looks ----------
 let comic: ReturnType<typeof comicPass> | null = null;
-// One look for now: pastel and ink with smooth ground. The others stay for comparison through
-// the address (#style=0 to 6).
 function setStyle(v: number) {
   styleUniform.value = v;
   if (INKED.includes(v) && !comic) comic = comicPass(renderer, camera.far);
+  try { localStorage.setItem("moon-look", String(v)); } catch { /* storage blocked */ }
+  toast = `Look ${v + 1}: ${STYLES[v]}`;
+  toastTime = 2;
 }
-setStyle(view.has("style") ? Math.min(STYLES.length - 1, Math.max(0, Number(view.get("style")) || 0)) : 6);
+{
+  let v = 0;
+  try { v = Number(localStorage.getItem("moon-look") ?? 0) || 0; } catch { /* storage blocked */ }
+  if (view.has("style")) v = Number(view.get("style")) || 0;
+  setStyle(Math.min(STYLES.length - 1, Math.max(0, v)));
+  toastTime = 0;
+}
 
 // ---------- main loop ----------
 let last = performance.now();
@@ -967,7 +989,7 @@ function frame(now: number) {
     renderer.render(handScene, camera);
     renderer.autoClear = true;
   };
-  if (INKED.includes(styleUniform.value) && comic) comic.render(draw, styleUniform.value >= 5 ? 1 : 0);
+  if (INKED.includes(styleUniform.value) && comic) comic.render(draw);
   else draw();
   requestAnimationFrame(frame);
 }
